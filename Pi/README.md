@@ -18,3 +18,17 @@ to `/home/ntc/NTC-1A-Control/Python`, sets `SDL_VIDEODRIVER=kmsdrm`, waits 5 s, 
   stops the GUI, and `exit` of the GUI ends the session, after which getty logs in again and restarts it.
 - Contains no secrets (no SSID, password or key). Keep it that way.
 - To restore on a new Pi: copy it to `/home/ntc/start_ntc_gui.sh` and `chmod +x`.
+
+## GUI v4.0 additions (2026-12-02)
+
+- `install_jp_font.sh`: installs a Japanese font (`fonts-ipafont-gothic`) once. The GUI finds it by itself; without
+  it the labels are English. Offline: put a font file in `Python/fonts/`. On the real Pi (2026-12-02) the first version of the
+  script skipped the install because Droid Sans Fallback was present, which the GUI does not use; the script now checks the same
+  font paths as the GUI. IPA Gothic was installed by hand with `sudo apt install -y fonts-ipafont-gothic`.
+- The GUI has no EXIT button any more. MENU has SHUTDOWN (log closed first, then `systemctl poweroff`) and REBOOT.
+  Because the GUI no longer exits by itself, getty will not restart it after a shutdown request; ESC on a keyboard
+  still ends the GUI (and getty then restarts it). Both worked on the real Pi on 2026-12-02.
+- `--maint` starts in maintenance mode (add it to `start_ntc_gui.sh` only on a bench Pi); the default is user mode.
+- The Pi has no RTC. The wall clock is stale after boot and jumps when NTP syncs; the evidence log notes this as
+  `CLOCK_STEP` (rxlog v3.6.1) and START carries `time_sync=`. Use `mono_s` for time differences.
+
