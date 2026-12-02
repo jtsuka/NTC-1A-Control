@@ -3,6 +3,9 @@
 # ntc_pygame_ui.py  (single file name from v3.9.3; versions are Git tags, see below)
 # NTC-1A メインコントローラ GUI(v4.0 から 2ch 画面。通信は段階1のため CH1 のみ)。
 #
+# v4.0.1 BETA (2026-12-02): マウスカーソルを消す(E8。PC 確認用は NTC_SHOW_CURSOR=1)。SDL の音声を dummy にして
+#   ALSA underrun の警告を止める(E9。SDL_AUDIODRIVER を先に指定すればそちらが優先)。画面・通信・ログは変更なし。
+#
 # v4.0.0 BETA (2026-12-02; BASE = v3.9.3 BETA): 2ch 画面 / 利用者・保守モード / 日本語 / SHUTDOWN
 # - 画面を 800x480 の設計座標(実画面へ拡大縮小)で作り直した。上段=状態帯、中段=CH1/CH2 の枠、
 #   下段=テンキーとボタン。通信モジュール(NTC_1A_serial_comm_v3_6_beta)は変更していない。
@@ -181,7 +184,7 @@ from NTC_1A_serial_comm_v3_6_beta import (
     send_raw_hex,
 )
 
-GUI_REVISION = "v4.0.0-beta"
+GUI_REVISION = "v4.0.1-beta"
 GUI_BASE = "v3.9.3-beta"
 
 
@@ -345,6 +348,9 @@ NTC_1A_utils.out(f"[UI] mode={'TEST' if TEST_MODE_ENABLED else 'NORMAL'} ui={'MA
 # ==========================================
 # 2. Pygame 基本設定
 # ==========================================
+# E9(v4.0.1): この GUI は音を鳴らさない。SDL の音声を無効にして、ALSA underrun の警告が
+# ~/ntc_gui.log に大量に出るのを止める。pygame.init() より前に決める必要がある。環境変数で上書き可。
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 pygame.init()
 info = pygame.display.Info()
 SCREEN_W, SCREEN_H = info.current_w, info.current_h
@@ -352,6 +358,9 @@ _env_size = os.environ.get("NTC_SCREEN_SIZE", "")          # e.g. 800x480 (PC ch
 if re.fullmatch(r"\d{3,4}x\d{3,4}", _env_size):
     SCREEN_W, SCREEN_H = (int(v) for v in _env_size.split("x"))
 screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
+# E8(v4.0.1): タッチ画面なのでマウスカーソルは出さない。PC で確認するときだけ NTC_SHOW_CURSOR=1。
+CURSOR_VISIBLE = os.environ.get("NTC_SHOW_CURSOR", "") == "1"
+pygame.mouse.set_visible(CURSOR_VISIBLE)
 pygame.display.set_caption(f"NTC-1A Main Controller UI {GUI_REVISION} ({BUILD_ID})")
 
 FONT_SIZE = int(SCREEN_H * 0.05)

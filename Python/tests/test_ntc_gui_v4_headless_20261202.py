@@ -55,6 +55,18 @@ class GuiV4(unittest.TestCase):
         self.assertEqual(f["reset_writes_after_ok"], 1)
         self.assertTrue(f["tx_adj"]["ok"])
 
+    def test_cursor_hidden_and_audio_dummy(self):
+        # E8: no mouse cursor on the kiosk screen; E9: SDL audio is off unless the environment says otherwise
+        r, f = run("user_main", env_extra={"NTC_TEST_UNSET_AUDIO": "1"})
+        self.assertEqual(f["errors"], [], r.stderr)
+        self.assertFalse(f["cursor_visible"])
+        self.assertEqual(f["audio_env"], "dummy")
+
+    def test_cursor_can_be_shown_for_pc_check(self):
+        r, f = run("user_main", env_extra={"NTC_SHOW_CURSOR": "1"})
+        self.assertEqual(f["errors"], [], r.stderr)
+        self.assertTrue(f["cursor_visible"])
+
     def test_mode_switch(self):
         r, f = run("mode_switch")
         self.assertEqual(f["errors"], [], r.stderr)

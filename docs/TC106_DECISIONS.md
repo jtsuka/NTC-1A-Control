@@ -31,8 +31,14 @@
 - 対応(rxlog v3.6.1): 時刻が 1 秒以上飛んだら `NOTE CLOCK_STEP +101.2s ...` を残す。START 行に `time_sync=yes/no/n/a`、
   SUMMARY/STOP に `clock_steps=N`(1 回以上のとき)。時間差の解析には `mono_s` を使う。根本対策の RTC モジュールは UNRESOLVED E7。
 
+### 追記(同日夜): v3.6.1 と再起動後の画面(CONFIRMED)
+- rxlog v3.6.1 を実機に載せた(PR #13、main = `2047bac`)。START 行に `time_sync=no`、約 67 秒後に `NOTE CLOCK_STEP +12.7s ... time_sync=yes`、
+  以降の SUMMARY に `clock_steps=1`。電源断のときは +101 s、再起動のときは +12.7 s で、差は電源が切れていた時間の長さ(DERIVED)。
+- 再起動後の画面(写真): `CH1 RX OK`、`時刻 同期`、保守モードで `TENS ADC 1023`(ADC の最大値。センサー状態は UNRESOLVED)。マウスカーソルが見える(E8)。
+- GUI v4.0.1-beta: E8(カーソル非表示)と E9(音声ドライバを dummy)。実機確認は UNRESOLVED。
+
 ### 残る未確定
-E2〜E9(`TC106_UNRESOLVED.md` の Priority E)。
+E2〜E7、E10(`TC106_UNRESOLVED.md` の Priority E)。E8/E9 は v4.0.1 の実機確認待ち。
 
 ---
 

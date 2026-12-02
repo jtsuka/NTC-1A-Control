@@ -3,7 +3,9 @@ fake systemctl. Used by test_ntc_gui_v4_headless_20261202.py; can also be run by
   python3 gui_v4_headless_harness.py <path/to/ntc_pygame_ui.py> <scenario> <outdir> [extra gui args, e.g. --maint]
 Scenarios: user_main mode_switch maint_start poweroff poweroff_refused prev_unclean"""
 import os, sys, json, time, types, subprocess, pathlib, shutil
-os.environ.setdefault("SDL_VIDEODRIVER", "dummy"); os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+if not os.environ.get("NTC_TEST_UNSET_AUDIO"):
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")   # NTC_TEST_UNSET_AUDIO=1: leave it to the GUI (E9 check)
 GUI, SCEN, OUT = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]); EXTRA = sys.argv[4:]
 OUT.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("NTC_SCREEN_SIZE", "800x480")
@@ -55,6 +57,7 @@ def S_user_main():
     comm.ser = FakeSer(); keep_rx()
     yield []; keep_rx(); yield []
     shot("user_main")
+    snap("cursor_visible", pygame.mouse.get_visible()); snap("audio_env", os.environ.get("SDL_AUDIODRIVER"))
     yield click(*USER["k2"]); yield click(*USER["k0"]); yield []          # SET TENSION = 20
     yield click(*USER["enter"])                                           # -> PRESET
     for _ in range(1): yield click(*USER["k5"])
