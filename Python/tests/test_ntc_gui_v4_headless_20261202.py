@@ -55,6 +55,17 @@ class GuiV4(unittest.TestCase):
         self.assertEqual(f["reset_writes_after_ok"], 1)
         self.assertTrue(f["tx_adj"]["ok"])
 
+    def test_user_mode_shows_last_action(self):
+        # E11: the user sees what was sent last and whether it went out
+        r, f = run("user_main")
+        self.assertEqual(f["errors"], [], r.stderr)
+        self.assertEqual(f["action_after_adj"]["label"], "SENS ADJ")
+        self.assertTrue(f["action_after_adj"]["ok"])
+        self.assertEqual(f["action_after_send"]["label"], "SEND")
+        self.assertTrue(f["action_after_send"]["ok"])
+        self.assertEqual(f["action_after_failed_send"]["label"], "SEND")
+        self.assertFalse(f["action_after_failed_send"]["ok"])
+
     def test_cursor_hidden_and_audio_dummy(self):
         # E8: no mouse cursor on the kiosk screen; E9: SDL audio is off unless the environment says otherwise
         r, f = run("user_main", env_extra={"NTC_TEST_UNSET_AUDIO": "1"})

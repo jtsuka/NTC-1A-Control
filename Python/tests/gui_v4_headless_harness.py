@@ -65,6 +65,7 @@ def S_user_main():
     snap("vals", dict(g["ch_vals"]))
     shot("user_typed")
     n0 = len(facts["writes"]); yield click(*USER["send"]); yield []
+    snap("action_after_first_send", dict(g["last_action"]) if g["last_action"] else None)
     snap("send_writes", len(facts["writes"]) - n0)
     n0 = len(facts["writes"]); yield click(*USER["reset"]); yield []
     snap("reset_dialog_open", g["confirm_dlg"] is not None); snap("reset_writes_before_ok", len(facts["writes"]) - n0)
@@ -75,6 +76,12 @@ def S_user_main():
     snap("reset_writes_after_ok", len(facts["writes"]) - n0)
     yield click(*USER["adj"]); yield []; shot("user_adj_confirm"); yield click(*DLG["yes"]); yield []
     snap("tx_adj", g["last_tx"]["adj"])
+    snap("action_after_adj", dict(g["last_action"]))
+    yield click(*USER["send"]); yield []; keep_rx(); yield []
+    snap("action_after_send", dict(g["last_action"])); shot("user_after_send")
+    comm._write_bytes = lambda tx, tag="TX": False                          # the port refuses: SEND must say so
+    yield click(*USER["send"]); yield []; keep_rx(); yield []
+    snap("action_after_failed_send", dict(g["last_action"])); shot("user_send_failed")
 
 def S_mode_switch():
     comm.ser = FakeSer(); keep_rx(); yield []; keep_rx()
