@@ -154,6 +154,9 @@ Open points: the tag naming scheme; what to do with the existing version-named f
   (`start_ntc_gui.sh` は変更不要)。テストは PASS。実機で `underrun` が出なくなったかは UNRESOLVED(再起動後の `ntc_gui.log` 待ち)。
 - E10. 起動直後の `drops`(2026-12-02 に 8 秒で 2 件)。データの途中から読み始めた同期ずれの可能性(HYPOTHESIS)。
   あわせて、本物の TC106 のフレーム間隔(例 `dt=263ms`、`496ms`)は計算上の約 336 ms と一致しない。長めのログで分布を集計する(B1 の材料)。
+- E11. 利用者モードでは、SEND / RESET / SENS ADJ の結果(送った時刻、送出OK/失敗)が画面に出ない(保守モードの「最終送信」の行だけ。
+  利用者マニュアルを書いて気づいた、2026-12-02)。現場の操作者が「送れたか」を確認できない。「送出OK」は Pi が書いただけで、TC106 の受領ではない
+  (§5)。小さな表示(例: 下の案内行に「送信しました 10:41:07」、失敗は赤)を足すか、塚田さんの判断待ち。UNRESOLVED。
 - Wi-Fi: -69〜-74 dBm、「tx failed」あり(ベンチ)。D8 の観察に追加。
 
 ## Closure format
