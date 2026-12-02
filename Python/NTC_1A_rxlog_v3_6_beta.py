@@ -21,7 +21,7 @@
 #   wall_time, mono_s, event, hex, wind_length, actual_tension, rx_status, detail
 #
 # Events:
-#   START      one line per file: revisions, port, host, python
+#   START      one line per file: revisions, port, host, python, time_sync=yes/no/n/a
 #   RX_RAW     bytes of one serial read (chunk), before framing
 #   RX_FRAME   valid Direction-B frame (hex + parsed values + dt since previous)
 #   RX_BOOT    ESP32 Boot Magic frame
@@ -30,7 +30,9 @@
 #   RX_ERR     serial read error
 #   TX / TX_ERR  command bytes sent by the Pi
 #   STATUS     RX status transition (WAIT/OK/LOST)
-#   NOTE       operator mark (RUN / STOP / MARK ...)
+#   NOTE       operator mark (RUN / STOP / MARK ...), and CLOCK_STEP: the wall clock jumped
+#              (e.g. NTP sync after boot on a Pi without an RTC); wall_time of earlier rows
+#              is off by the stated amount, mono_s is not affected
 #   PORT       port open/close
 #   SUMMARY    cumulative counters every SUMMARY_INTERVAL_SEC
 #   STOP       logger stopped
@@ -41,11 +43,12 @@ import os
 import platform
 import queue
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
 
-REVISION = "v3.6-beta"
+REVISION = "v3.6.1-beta"      # v3.6.1: CLOCK_STEP note, time_sync in START (2026-12-02)
 
 DEFAULT_LOG_DIR = Path.home() / "ntc_logs"
 FILE_PREFIX = "rxlog_"
@@ -57,6 +60,7 @@ FLUSH_INTERVAL_SEC = 2.0
 FSYNC_INTERVAL_SEC = 5.0     # was 30 s: a power cut loses at most ~5 s of log (v4.0, 2026-12-02)
 SUMMARY_INTERVAL_SEC = 60.0
 STATUS_POLL_SEC = 0.2
+CLOCK_STEP_MIN_SEC = 1.0     # report a wall-clock jump of at least this size (v3.6.1)
 
 COLUMNS = ("wall_time", "mono_s", "event", "hex",
            "wind_length", "actual_tension", "rx_status", "detail")
@@ -73,6 +77,21 @@ _KIND_TO_EVENT = {
     "port_open": "PORT",
     "port_close": "PORT",
 }
+
+
+def _wall_now():
+    return time.time()
+
+
+def _time_sync_state():
+    """'yes' / 'no' = NTP-synchronised per timedatectl, 'n/a' = cannot tell (not on a Pi)."""
+    try:
+        out = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                             capture_output=True, text=True, timeout=1.0)
+        v = out.stdout.strip().lower()
+        return v if v in ("yes", "no") else "n/a"
+    except Exception:
+        return "n/a"
 
 
 def _hex(data):
@@ -96,6 +115,11 @@ class RxLogger:
         self._watcher = None
 
         self._t0 = time.monotonic()
+        # wall-clock vs monotonic reference, to notice a wall-clock jump (v3.6.1)
+        self._wall0 = _wall_now()
+        self._mono0 = self._t0
+        self._clock_offset = 0.0
+        self.clock_steps = 0
         self._file = None
         self._csv = None
         self._path = None
@@ -138,9 +162,9 @@ class RxLogger:
             return False
         self._writer = threading.Thread(target=self._writer_loop, name="rxlog-writer", daemon=True)
         self._writer.start()
-        if self.get_status is not None:
-            self._watcher = threading.Thread(target=self._watch_loop, name="rxlog-status", daemon=True)
-            self._watcher.start()
+        # the watcher also does the wall-clock check, so it runs even without a status source
+        self._watcher = threading.Thread(target=self._watch_loop, name="rxlog-status", daemon=True)
+        self._watcher.start()
         return True
 
     def stop(self):
@@ -218,10 +242,23 @@ class RxLogger:
             self.overflow_dropped += 1
 
     def _counters_text(self):
-        return (f"frames={self.frames} drops={self.drops} raw_bytes={self.raw_bytes} "
+        text = (f"frames={self.frames} drops={self.drops} raw_bytes={self.raw_bytes} "
                 f"tx={self.tx_count} status_changes={self.status_changes} "
                 f"notes={self._notes} overflow={self.overflow_dropped} "
                 f"lines={self.lines_written}")
+        if self.clock_steps:
+            text += f" clock_steps={self.clock_steps}"
+        return text
+
+    def _check_clock(self, now):
+        """Write a CLOCK_STEP note when the wall clock moved relative to the monotonic clock."""
+        drift = (_wall_now() - self._wall0) - (now - self._mono0)
+        step = drift - self._clock_offset
+        if abs(step) >= CLOCK_STEP_MIN_SEC:
+            self._clock_offset = drift
+            self.clock_steps += 1
+            self._enqueue("NOTE", detail=(f"CLOCK_STEP {step:+.1f}s (wall_time of earlier rows is off "
+                                          f"by this much; use mono_s) time_sync={_time_sync_state()}"))
 
     def _watch_loop(self):
         next_summary = time.monotonic() + SUMMARY_INTERVAL_SEC
@@ -237,6 +274,7 @@ class RxLogger:
                     self.status_changes += 1
                 self._enqueue("STATUS", status=status, detail=f"prev={prev}")
             now = time.monotonic()
+            self._check_clock(now)
             if now >= next_summary:
                 next_summary = now + SUMMARY_INTERVAL_SEC
                 extra = ""
@@ -257,7 +295,8 @@ class RxLogger:
         self._csv = csv.writer(self._file)
         self._csv.writerow(COLUMNS)
         meta = " ".join(f"{k}={v}" for k, v in self.meta.items())
-        meta += f" rxlog={REVISION} host={platform.node()} python={platform.python_version()} part={self._part}"
+        meta += (f" rxlog={REVISION} host={platform.node()} python={platform.python_version()}"
+                 f" part={self._part} time_sync={_time_sync_state()}")
         self._csv.writerow((datetime.datetime.now().isoformat(timespec="milliseconds"),
                             f"{time.monotonic() - self._t0:.3f}", "START", "", "", "", "", meta.strip()))
         self._file.flush()

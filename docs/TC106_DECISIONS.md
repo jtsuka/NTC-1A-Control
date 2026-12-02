@@ -2,6 +2,40 @@
 
 **Purpose:** Preserve important conclusions and, especially, corrections so an AI or developer does not reintroduce superseded interpretations.
 
+## 2026-12-02 — GUI v4.0 を実機に載せた結果、ログの時刻ジャンプ(rxlog v3.6.1)
+
+### 決定(塚田さん、2026-12-02)
+1. GUI に利用者モード(既定)と保守モードを置き、`--maint` または MENU で切り替える(通信とログは止めない)。
+2. EXIT は廃止し、MENU に「再起動」「電源断(SHUTDOWN)」を置く。どちらも、ログを閉じてから OS コマンドを呼ぶ。
+3. 日本語フォントは `Pi/install_jp_font.sh` で入れる。無ければ英語表記になる。段階1の送信は CH1 のみ(CH2 は「未接続(デモ)」)。
+
+### 実機で確認できたこと(Pi Zero 2 W、2026-12-02、CONFIRMED)
+- pull 後、`v4.0.0-beta` が起動し、画面の日本語、利用者/保守の両モード、RESET と SENS ADJ の確認ダイアログ(15 秒の自動キャンセル)を確認(写真)。
+- MENU の「再起動」: 旧ログが `NOTE,REBOOT` → `STOP` で終わり、新ログに `PREV_LOG_NO_STOP` が出ない。
+  一方、SSH からの `sudo reboot` では STOP が残らず、新ログに `PREV_LOG_NO_STOP` が出た(検出機能の動作確認にもなった)。
+- MENU の「電源断」: 旧ログが `NOTE,SHUTDOWN` → `STOP` で終わり、電源投入後の新ログに `PREV_LOG_NO_STOP` が出ない。
+  `systemctl poweroff` はユーザー `ntc` の権限で通った(UNRESOLVED E1 を閉じる)。
+- 保守モードの `TENS ADC` は受信フレーム(例 `00 00 00 02 10 7F`)から 0x10×10+0x02=162 と一致(DERIVED)。
+  `COUNT` は実機の弾み車を手で回したときの戻り値(塚田さんの説明)。RESET 後の挙動は未確認。
+
+### 訂正: ログの時刻が途中で飛ぶ(旧: wall_time は信頼できる / 新: RTC 無しでは NTP 後に飛ぶ)
+- 旧解釈: ログの `wall_time` は実時間。
+- 新しい証拠: 電源断後の新ログで、`STATUS`(mono 0.823 s、wall 20:14:56.261)の次の `SUMMARY`(mono 60.036 s)が wall 20:17:36.709。
+  mono は 59.2 s しか進んでいないのに、wall は約 160 s 進んだ。差は約 +101 s(DERIVED)。`uptime -s` は 20:16:05 で、START(20:14:55)より後。
+  電源断(20:14:23)から START まで約 32 s で、GUI の起動までの時間と一致する。
+  同日の結果は `timedatectl` の `RTC time: n/a`、`System clock synchronized: yes`。
+- 訂正後の結論: RTC の無い Pi は、起動直後は前回の電源断の時刻付近から数え、NTP が合うと時刻が飛ぶ(DERIVED)。
+  同じ現象は 2026-11-28 の tailscale `time-jumped` の件と整合する。ネットワークの無い現場では飛ばずに、ずれたまま残る可能性が高い。
+  ログのファイル名(`rxlog_YYYYMMDD_HHMMSS`)も、起動時の時刻で付くため、古い日付になりうる。
+- これが「ログが残らなかった」の原因かは UNRESOLVED(HYPOTHESIS: 日付違いのファイル名で見つけにくい)。
+- 対応(rxlog v3.6.1): 時刻が 1 秒以上飛んだら `NOTE CLOCK_STEP +101.2s ...` を残す。START 行に `time_sync=yes/no/n/a`、
+  SUMMARY/STOP に `clock_steps=N`(1 回以上のとき)。時間差の解析には `mono_s` を使う。根本対策の RTC モジュールは UNRESOLVED E7。
+
+### 残る未確定
+E2〜E9(`TC106_UNRESOLVED.md` の Priority E)。
+
+---
+
 ## 2026-11-28 — Wi-Fi: "second 2.4 GHz access point" was the same router
 
 ### Previous interpretation

@@ -136,6 +136,25 @@ Candidate approach (DERIVED from how Git works; nothing implemented, nothing tes
 
 Open points: the tag naming scheme; what to do with the existing version-named files (Pi `start_ntc_gui.sh`, hashes recorded in `CURRENT_SYSTEM_STATUS.md` §7 and the v3.6 design document all depend on the current names); how the ESP32 build gets the string (Arduino IDE has no pre-build hook by default).
 
+## Priority E — GUI v4.0 / Pi の実機確認(2026-12-02)
+
+- E1. CLOSED 2026-12-02: `systemctl poweroff` はユーザー `ntc` で通った(DECISIONS 2026-12-02)。
+- E2. 日本語フォント: IPAゴシックを導入し、画面の日本語を写真で確認。工場での見やすさ(7 インチでの文字サイズ、距離)は未判断。
+  Pi には `DroidSansFallbackFull.ttf` も入っていたが、GUI の候補一覧に無く、そのままでは使われない。
+- E3. タッチ入力: 指の入力とマウス入力の二重発火の有無。体系的には未確認。UNRESOLVED。
+- E4. 画面の単位(`gf` / `m`)は承認済み画面に合わせたもの。TC106 設定値の実単位は未確認。`TENS ADC` は 0..1023 の ADC 値で、gf ではない。
+- E5. RESET 後に `COUNT`(受信した巻取り長)がどう動くか。弾み車の手回しで COUNT が動くことは確認済み(塚田さんの説明)。UNRESOLVED。
+- E6. 運用者が「ログが見当たらない」と言った原因。候補: 電源断で最大約 30 秒(v4.0 で 5 秒に短縮)、時刻ずれによる日付違いのファイル名(E7)、
+  別ユーザーのホーム、空き容量 200 MB 未満。UNRESOLVED。
+- E7. RTC 無しの Pi のログ時刻。起動直後は古い時刻、NTP で合うと飛ぶ。rxlog v3.6.1 は飛んだことを記録するだけで、直しはしない。
+  現場にネットワークが無い場合は、RTC モジュール(DS3231 など)が根本対策。基板・配線に関わるため、塚田さんの判断待ち。UNRESOLVED。
+- E8. 画面にマウスカーソルが見える(左上)。タッチ専用機では消したい。見た目のみ。UNRESOLVED。
+- E9. `~/ntc_gui.log` に ALSA の `underrun` が繰り返し出る。動作に影響しないが、ファイルが増える。`SDL_AUDIODRIVER=dummy` を
+  `start_ntc_gui.sh` に足す案(未実施)。UNRESOLVED。
+- E10. 起動直後の `drops`(2026-12-02 に 8 秒で 2 件)。データの途中から読み始めた同期ずれの可能性(HYPOTHESIS)。
+  あわせて、本物の TC106 のフレーム間隔(例 `dt=263ms`、`496ms`)は計算上の約 336 ms と一致しない。長めのログで分布を集計する(B1 の材料)。
+- Wi-Fi: -69〜-74 dBm、「tx failed」あり(ベンチ)。D8 の観察に追加。
+
 ## Closure format
 
 When closing an item, record the evidence and conclusion in `TC106_DECISIONS.md`, then update `TC106_BASELINE.md` and this file in the same change set when practical.
