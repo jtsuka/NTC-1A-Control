@@ -3,6 +3,12 @@
 # ntc_pygame_ui.py  (single file name from v3.9.3; versions are Git tags, see below)
 # NTC-1A メインコントローラ GUI(v4.0 から 2ch 画面。通信は段階1のため CH1 のみ)。
 #
+# v4.0.2 BETA (2026-12-03): 利用者モードの画面下に「最後の操作」の 1 行を追加(E11)。SEND / RESET / SENS ADJ の名前と時刻、
+#   「送信しました」(緑)/「送信できませんでした。保守担当へ」(赤)。送信しましたは Pi が送り出したという意味で、TC106 の受領ではない。
+#
+# v4.0.1 BETA (2026-12-02): マウスカーソルを消す(E8。PC 確認用は NTC_SHOW_CURSOR=1)。SDL の音声を dummy にして
+#   ALSA underrun の警告を止める(E9。SDL_AUDIODRIVER を先に指定すればそちらが優先)。画面・通信・ログは変更なし。
+#
 # v4.0.0 BETA (2026-12-02; BASE = v3.9.3 BETA): 2ch 画面 / 利用者・保守モード / 日本語 / SHUTDOWN
 # - 画面を 800x480 の設計座標(実画面へ拡大縮小)で作り直した。上段=状態帯、中段=CH1/CH2 の枠、
 #   下段=テンキーとボタン。通信モジュール(NTC_1A_serial_comm_v3_6_beta)は変更していない。
@@ -181,7 +187,7 @@ from NTC_1A_serial_comm_v3_6_beta import (
     send_raw_hex,
 )
 
-GUI_REVISION = "v4.0.0-beta"
+GUI_REVISION = "v4.0.2-beta"
 GUI_BASE = "v3.9.3-beta"
 
 
@@ -345,6 +351,9 @@ NTC_1A_utils.out(f"[UI] mode={'TEST' if TEST_MODE_ENABLED else 'NORMAL'} ui={'MA
 # ==========================================
 # 2. Pygame 基本設定
 # ==========================================
+# E9(v4.0.1): この GUI は音を鳴らさない。SDL の音声を無効にして、ALSA underrun の警告が
+# ~/ntc_gui.log に大量に出るのを止める。pygame.init() より前に決める必要がある。環境変数で上書き可。
+os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 pygame.init()
 info = pygame.display.Info()
 SCREEN_W, SCREEN_H = info.current_w, info.current_h
@@ -352,6 +361,9 @@ _env_size = os.environ.get("NTC_SCREEN_SIZE", "")          # e.g. 800x480 (PC ch
 if re.fullmatch(r"\d{3,4}x\d{3,4}", _env_size):
     SCREEN_W, SCREEN_H = (int(v) for v in _env_size.split("x"))
 screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
+# E8(v4.0.1): タッチ画面なのでマウスカーソルは出さない。PC で確認するときだけ NTC_SHOW_CURSOR=1。
+CURSOR_VISIBLE = os.environ.get("NTC_SHOW_CURSOR", "") == "1"
+pygame.mouse.set_visible(CURSOR_VISIBLE)
 pygame.display.set_caption(f"NTC-1A Main Controller UI {GUI_REVISION} ({BUILD_ID})")
 
 FONT_SIZE = int(SCREEN_H * 0.05)
@@ -1465,8 +1477,17 @@ def connected_channels():
     return [1] + ([2] if CH2_ENABLED else [])
 
 
+last_action = None                                   # 利用者モードの「最後の操作」行用: {'label', 'time', 'ok'}
+
+
+def _note_action(label, ok):
+    global last_action
+    last_action = {'label': label, 'time': time.strftime('%H:%M:%S'), 'ok': bool(ok)}
+
+
 def _record_tx(chn, text, ok):
     last_tx[chn] = {'text': text, 'time': time.strftime('%H:%M:%S'), 'ok': bool(ok)}
+    _note_action(text.split()[0].split('=')[0], ok)       # 'SEND' / 'RESET'
 
 
 def do_send(chn):
@@ -1493,6 +1514,7 @@ def do_reset(chn):
 def do_sensadj():
     ok = send_phase3_sensadj()
     last_tx['adj'] = {'text': 'SENS ADJ', 'time': time.strftime('%H:%M:%S'), 'ok': bool(ok)}
+    _note_action('SENS ADJ', ok)
     return ok
 
 
@@ -1818,6 +1840,25 @@ def draw_tx_line(surf):
         text_at(surf, f"ADJ {t['time']} " + ('OK' if t['ok'] else 'FAIL'), 784, 450, 12, C_DIM, 'r')
 
 
+def draw_user_result(surf):
+    """利用者モード: 最後に押した操作の結果を 1 行で出す(E11)。
+    『送信しました』は Pi が送り出したという意味で、TC106 が受け取った証拠ではない(保守モードの『送出OK』と同じ)。"""
+    rect = R(8, 438, 784, 24)
+    pygame.draw.rect(surf, C_PANEL2, rect, 0, 5)
+    pygame.draw.rect(surf, C_BORDER, rect, 1, 5)
+    x = 16
+    x += text_at(surf, tr('最後の操作', 'LAST'), x, 450, 12, C_DIM) + 14
+    t = last_action
+    if t is None:
+        text_at(surf, '--', x, 450, 12, C_DIM2)
+        return
+    x += text_at(surf, f"{t['label']}  {t['time']}  ", x, 450, 12, C_TEXT)
+    if t['ok']:
+        text_at(surf, tr('送信しました', 'SENT'), x, 450, 12, C_OK, 'l', True)
+    else:
+        text_at(surf, tr('送信できませんでした。保守担当へ', 'NOT SENT - call maintenance'), x, 450, 13, C_ERR, 'l', True)
+
+
 def draw_main(surf, tel):
     field_rects.clear()
     draw_status_band(surf, tel)
@@ -1830,6 +1871,7 @@ def draw_main(surf, tel):
         hint = list(log_lines)[-1] if log_lines else ''
         text_at(surf, hint[:90], 792, 474, 11, C_DIM2, 'r')
     else:
+        draw_user_result(surf)
         text_at(surf, tr('設定欄を選んで数字を入力 → ENTER で確定 → SEND で送信',
                          'Select a field, type digits, ENTER, then SEND'), 792, 474, 11, C_DIM2, 'r')
 

@@ -3,7 +3,9 @@ fake systemctl. Used by test_ntc_gui_v4_headless_20261202.py; can also be run by
   python3 gui_v4_headless_harness.py <path/to/ntc_pygame_ui.py> <scenario> <outdir> [extra gui args, e.g. --maint]
 Scenarios: user_main mode_switch maint_start poweroff poweroff_refused prev_unclean"""
 import os, sys, json, time, types, subprocess, pathlib, shutil
-os.environ.setdefault("SDL_VIDEODRIVER", "dummy"); os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
+os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+if not os.environ.get("NTC_TEST_UNSET_AUDIO"):
+    os.environ.setdefault("SDL_AUDIODRIVER", "dummy")   # NTC_TEST_UNSET_AUDIO=1: leave it to the GUI (E9 check)
 GUI, SCEN, OUT = sys.argv[1], sys.argv[2], pathlib.Path(sys.argv[3]); EXTRA = sys.argv[4:]
 OUT.mkdir(parents=True, exist_ok=True)
 os.environ.setdefault("NTC_SCREEN_SIZE", "800x480")
@@ -55,6 +57,7 @@ def S_user_main():
     comm.ser = FakeSer(); keep_rx()
     yield []; keep_rx(); yield []
     shot("user_main")
+    snap("cursor_visible", pygame.mouse.get_visible()); snap("audio_env", os.environ.get("SDL_AUDIODRIVER"))
     yield click(*USER["k2"]); yield click(*USER["k0"]); yield []          # SET TENSION = 20
     yield click(*USER["enter"])                                           # -> PRESET
     for _ in range(1): yield click(*USER["k5"])
@@ -62,6 +65,7 @@ def S_user_main():
     snap("vals", dict(g["ch_vals"]))
     shot("user_typed")
     n0 = len(facts["writes"]); yield click(*USER["send"]); yield []
+    snap("action_after_first_send", dict(g["last_action"]) if g["last_action"] else None)
     snap("send_writes", len(facts["writes"]) - n0)
     n0 = len(facts["writes"]); yield click(*USER["reset"]); yield []
     snap("reset_dialog_open", g["confirm_dlg"] is not None); snap("reset_writes_before_ok", len(facts["writes"]) - n0)
@@ -72,6 +76,12 @@ def S_user_main():
     snap("reset_writes_after_ok", len(facts["writes"]) - n0)
     yield click(*USER["adj"]); yield []; shot("user_adj_confirm"); yield click(*DLG["yes"]); yield []
     snap("tx_adj", g["last_tx"]["adj"])
+    snap("action_after_adj", dict(g["last_action"]))
+    yield click(*USER["send"]); yield []; keep_rx(); yield []
+    snap("action_after_send", dict(g["last_action"])); shot("user_after_send")
+    comm._write_bytes = lambda tx, tag="TX": False                          # the port refuses: SEND must say so
+    yield click(*USER["send"]); yield []; keep_rx(); yield []
+    snap("action_after_failed_send", dict(g["last_action"])); shot("user_send_failed")
 
 def S_mode_switch():
     comm.ser = FakeSer(); keep_rx(); yield []; keep_rx()

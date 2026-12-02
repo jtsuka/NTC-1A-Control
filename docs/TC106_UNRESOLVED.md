@@ -148,11 +148,16 @@ Open points: the tag naming scheme; what to do with the existing version-named f
   別ユーザーのホーム、空き容量 200 MB 未満。UNRESOLVED。
 - E7. RTC 無しの Pi のログ時刻。起動直後は古い時刻、NTP で合うと飛ぶ。rxlog v3.6.1 は飛んだことを記録するだけで、直しはしない。
   現場にネットワークが無い場合は、RTC モジュール(DS3231 など)が根本対策。基板・配線に関わるため、塚田さんの判断待ち。UNRESOLVED。
-- E8. 画面にマウスカーソルが見える(左上)。タッチ専用機では消したい。見た目のみ。UNRESOLVED。
-- E9. `~/ntc_gui.log` に ALSA の `underrun` が繰り返し出る。動作に影響しないが、ファイルが増える。`SDL_AUDIODRIVER=dummy` を
-  `start_ntc_gui.sh` に足す案(未実施)。UNRESOLVED。
+- E8. 画面にマウスカーソルが見える(左上、2026-12-02 の写真)。GUI v4.0.1 で `pygame.mouse.set_visible(False)`(PC 確認用は
+  `NTC_SHOW_CURSOR=1`)。ヘッドレスのテストは PASS。実機(kmsdrm)で消えたかは UNRESOLVED(実機の写真待ち)。
+- E9. `~/ntc_gui.log` に ALSA の `underrun` が繰り返し出る。GUI v4.0.1 が `pygame.init()` 前に `SDL_AUDIODRIVER=dummy` を既定にする
+  (`start_ntc_gui.sh` は変更不要)。テストは PASS。実機で `underrun` が出なくなったかは UNRESOLVED(再起動後の `ntc_gui.log` 待ち)。
 - E10. 起動直後の `drops`(2026-12-02 に 8 秒で 2 件)。データの途中から読み始めた同期ずれの可能性(HYPOTHESIS)。
   あわせて、本物の TC106 のフレーム間隔(例 `dt=263ms`、`496ms`)は計算上の約 336 ms と一致しない。長めのログで分布を集計する(B1 の材料)。
+- E11. 利用者モードでは、SEND / RESET / SENS ADJ の結果が画面に出なかった(利用者マニュアルを書いて気づいた、2026-12-02)。
+  GUI v4.0.2 で、画面下に「最後の操作」の 1 行を追加した(例 `SEND 10:41:07 送信しました`、失敗は赤で「送信できませんでした。保守担当へ」)。
+  ヘッドレスのテストは PASS。実機で見え方・押しやすさは UNRESOLVED(実機の写真待ち)。
+  「送信しました」は Pi が送り出したという意味で、TC106 の受領ではない(§5、保守モードの「送出OK」と同じ)。
 - Wi-Fi: -69〜-74 dBm、「tx failed」あり(ベンチ)。D8 の観察に追加。
 
 ## Closure format
