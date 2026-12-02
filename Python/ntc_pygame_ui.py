@@ -1,7 +1,30 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # ntc_pygame_ui.py  (single file name from v3.9.3; versions are Git tags, see below)
-# NTC-1A 1ch メインコントローラ GUI。
+# NTC-1A メインコントローラ GUI(v4.0 から 2ch 画面。通信は段階1のため CH1 のみ)。
+#
+# v4.0.0 BETA (2026-12-02; BASE = v3.9.3 BETA): 2ch 画面 / 利用者・保守モード / 日本語 / SHUTDOWN
+# - 画面を 800x480 の設計座標(実画面へ拡大縮小)で作り直した。上段=状態帯、中段=CH1/CH2 の枠、
+#   下段=テンキーとボタン。通信モジュール(NTC_1A_serial_comm_v3_6_beta)は変更していない。
+#   段階1のため送信は CH1 のみ。CH2 は「未使用/未接続(デモ)」の破線枠で、押せない。
+# - 2 つのモード: 利用者モード(既定)と保守モード(--maint で起動、または MENU から実行中に切替)。
+#   利用者→保守は確認画面つき、保守→利用者は1タップ。切替で通信・ログ・入力値は止めない/消さない。
+#   切替はログに NOTE として残る。保守モードは TENS ADC(0..1023、gf 換算しない)と COUNT(受信した
+#   巻取り長)を読み取り専用で表示し、SEND/RESET を CH 別にする。
+# - 日本語表示: 日本語フォントを探して使う(NTC_JP_FONT 環境変数 > Python/fonts/ > OS のフォント)。
+#   見つからなければ英語表記にする(画面が出なくなることはない)。導入手順は Pi/install_jp_font.sh。
+# - EXIT ボタンは廃止し、MENU に「電源断(SHUTDOWN)」を置いた。確認画面のあと、ログを閉じて
+#   (NOTE SHUTDOWN -> STOP/SUMMARY -> fsync -> sync)から systemctl poweroff を呼ぶ。
+#   REBOOT も同じ手順(MENU から)。電源断/再起動が OS に断られたときは、ログを開き直して続行する。
+#   (v3.9.3 までは、60 秒待ちで UI が戻ってもログが閉じたままだった。これも開き直す。)
+# - 起動時に、直前のログ(~/ntc_logs の最新ファイル)に STOP 行があるかを調べ、無ければ
+#   NOTE PREV_LOG_NO_STOP としてログに残す(電源を直接切った/落ちた疑いの目印)。
+# - ESC キーは従来どおりで、確認画面/MENU を閉じ、メイン画面では GUI を終了する(ログは閉じる)。
+# - ポート選択のドロップダウンは、タッチの「押す」だけで開閉する(従来のコードは、離すときにも反応するため、
+#   開いてすぐ閉じる読みだった。実機未確認)。保守モードの MENU にある。
+# - SET COUNT 欄は廃止した(従来から送信には使われていなかった)。入力は SET TENSION と PRESET
+#   (= 従来の SET LENGTH)。TENS ADC の名前と単位なしの扱いは従来どおり。
+# - 試験用: 環境変数 NTC_SCREEN_SIZE=800x480 で画面サイズを指定できる(PC での確認用)。
 #
 # v3.9.3 BETA (2026-11-28; BASE = v3.9.2 BETA, tag gui-v3.9.2-beta):
 # - The GUI is now ONE file, ntc_pygame_ui.py. Which revision runs is shown by the
@@ -139,6 +162,7 @@
 import pygame, sys
 import argparse
 import os
+import pathlib
 import re
 import signal
 import subprocess
@@ -157,8 +181,8 @@ from NTC_1A_serial_comm_v3_6_beta import (
     send_raw_hex,
 )
 
-GUI_REVISION = "v3.9.3-beta"
-GUI_BASE = "v3.9.2-beta"
+GUI_REVISION = "v4.0.0-beta"
+GUI_BASE = "v3.9.3-beta"
 
 
 def get_build_id():
@@ -230,9 +254,16 @@ parser.add_argument(
     action="store_true",
     help="Disable the receive/transmit evidence log."
 )
+parser.add_argument(
+    "--maint",
+    action="store_true",
+    help="Start in maintenance mode (default: user mode). The mode can also be switched "
+         "from MENU while running."
+)
 args = parser.parse_args()
 
 TEST_MODE_ENABLED = args.test_mode
+MAINT_AT_START = args.maint
 if args.port:
     STARTUP_PORT, STARTUP_PORT_SRC = args.port, "--port"
 else:
@@ -265,7 +296,8 @@ def start_logger():
             log_dir=args.log_dir,
             meta={"gui": GUI_REVISION, "build": BUILD_ID, "base": GUI_BASE, "comm": comm.REVISION,
                   "port": STARTUP_PORT, "port_src": STARTUP_PORT_SRC,
-                  "mode": 'TEST' if TEST_MODE_ENABLED else 'NORMAL'},
+                  "mode": 'TEST' if TEST_MODE_ENABLED else 'NORMAL',
+                  "ui_mode": 'MAINT' if MAINT_AT_START else 'USER'},
             get_status=lambda: get_telemetry()["rx_status"],
         )
         if logger.start():
@@ -278,11 +310,37 @@ def start_logger():
         NTC_1A_utils.out(f"[LOG] disabled: {e}")
 
 
+
+def previous_log_end(log_dir):
+    """Look at the newest evidence log BEFORE a new one is opened.
+    Returns (file name, ended_cleanly), or None if there is no earlier log.
+    'Clean' = the file contains the STOP event the logger writes on a normal close."""
+    try:
+        d = pathlib.Path(log_dir) if log_dir else rxlog.DEFAULT_LOG_DIR
+        files = sorted(d.glob(rxlog.FILE_PREFIX + '*.csv'), key=lambda p: p.stat().st_mtime)
+        if not files:
+            return None
+        last = files[-1]
+        size = last.stat().st_size
+        with open(last, 'rb') as f:
+            f.seek(max(0, size - 16384))
+            tail = f.read().decode('utf-8', errors='replace')
+        return last.name, (',STOP,' in tail)
+    except Exception:
+        return None
+
+
+_prev_log = None if args.no_log else previous_log_end(args.log_dir)
 if not args.no_log:
     start_logger()
+    if logger is not None and _prev_log is not None and not _prev_log[1]:
+        # 直前のログに STOP 行が無い = 電源を直接切った/落ちた疑い(正常終了なら STOP が残る)
+        logger.note(f'PREV_LOG_NO_STOP {_prev_log[0]}')
+        NTC_1A_utils.out(f'[LOG] previous log has no STOP: {_prev_log[0]}')
+
 
 start_serial_thread(STARTUP_PORT)
-NTC_1A_utils.out(f"[UI] mode={'TEST' if TEST_MODE_ENABLED else 'NORMAL'} port={STARTUP_PORT} ({STARTUP_PORT_SRC})")
+NTC_1A_utils.out(f"[UI] mode={'TEST' if TEST_MODE_ENABLED else 'NORMAL'} ui={'MAINT' if MAINT_AT_START else 'USER'} port={STARTUP_PORT} ({STARTUP_PORT_SRC})")
 
 # ==========================================
 # 2. Pygame 基本設定
@@ -290,6 +348,9 @@ NTC_1A_utils.out(f"[UI] mode={'TEST' if TEST_MODE_ENABLED else 'NORMAL'} port={S
 pygame.init()
 info = pygame.display.Info()
 SCREEN_W, SCREEN_H = info.current_w, info.current_h
+_env_size = os.environ.get("NTC_SCREEN_SIZE", "")          # e.g. 800x480 (PC check only)
+if re.fullmatch(r"\d{3,4}x\d{3,4}", _env_size):
+    SCREEN_W, SCREEN_H = (int(v) for v in _env_size.split("x"))
 screen = pygame.display.set_mode((SCREEN_W, SCREEN_H))
 pygame.display.set_caption(f"NTC-1A Main Controller UI {GUI_REVISION} ({BUILD_ID})")
 
@@ -299,92 +360,96 @@ small_font = pygame.font.Font(None, int(FONT_SIZE * 0.7))
 tiny_font = pygame.font.Font(None, max(16, int(FONT_SIZE * 0.55)))
 clock = pygame.time.Clock()
 
-# Existing 2-column / 3-row layout is preserved.
-# Left column: editable SETTING fields.
-# Right column: read-only ACTUAL/MONITOR fields.
-fields = {
-    'SET_TENSION':'',
-    'SET_LENGTH':'',
-    'SET_COUNT':'',
-    'ACTUAL_TENSION':'---',
-    'WIND_LENGTH':'---',
-    'RX_STATUS':'WAIT',
-}
-field_keys = list(fields.keys())
-editable_field_keys = ['SET_TENSION', 'SET_LENGTH', 'SET_COUNT']
-current_editable_index = 0
-
-label_map = {
-    'SET_TENSION':'SET TENSION',
-    'SET_LENGTH':'SET LENGTH',
-    'SET_COUNT':'SET COUNT',
-    'ACTUAL_TENSION':'TENS ADC',
-    'WIND_LENGTH':'WIND LENGTH',
-    'RX_STATUS':'RX STATUS',
-}
-
-# v2.4 layout-only adjustment:
-# Right-side read-only value boxes move right by 4% of screen width.
-# On a 1024px-wide display this is about 41px.
-RIGHT_MONITOR_VALUE_X_SHIFT = 0.04
-
-def render_fitted_actual_tension(value, rect, color):
-    """Fit a four-digit actual tension into the existing monitor value box.
-
-    Use the normal font if it fits. On smaller screens reduce the font size,
-    preserving the existing right alignment. Never clip digits off the right.
-    """
-    text = str(value)
-    max_width = max(1, rect.width - 10)
-    surface = font.render(text, True, color)
-    if surface.get_width() <= max_width:
-        return surface
-
-    for size in range(max(12, FONT_SIZE - 1), 11, -1):
-        candidate = pygame.font.Font(None, size).render(text, True, color)
-        if candidate.get_width() <= max_width:
-            return candidate
-
-    # Very narrow displays: retain all digits rather than clip them.
-    if surface.get_width() > max_width:
-        target_height = max(1, round(surface.get_height() * max_width / surface.get_width()))
-        return pygame.transform.smoothscale(surface, (max_width, target_height))
-    return surface
+# ------------------------------------------
+# 日本語フォント(v4.0)。見つからなければ英語表記にする。
+# 優先順: NTC_JP_FONT 環境変数 > Python/fonts/ 内のフォント > OS に入っているフォント。
+# ------------------------------------------
+_HERE = os.path.dirname(os.path.abspath(__file__))
+JP_FONT_CANDIDATES = (
+    "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+    "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+    "/usr/share/fonts/truetype/takao-gothic/TakaoGothic.ttf",
+    "/usr/share/fonts/truetype/vlgothic/VL-Gothic-Regular.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "C:/Windows/Fonts/meiryo.ttc",
+    "C:/Windows/Fonts/YuGothR.ttc",
+    "C:/Windows/Fonts/msgothic.ttc",
+)
+JP_FONT_NAMES = ("ipagothic", "ipaexgothic", "takaogothic", "vlgothic",
+                 "notosanscjkjp", "notosansjp", "meiryo", "yugothic", "msgothic")
 
 
-# TEST UI is available only when --test-mode is supplied.
-test_panel_open = False
-raw_hex_text = ""
-raw_input_active = False
+def find_jp_font():
+    env = os.environ.get("NTC_JP_FONT", "")
+    if env.lower() == "none":          # 日本語フォントを使わない(英語表記の確認用)
+        return None
+    if env and os.path.isfile(env):
+        return env
+    fdir = os.path.join(_HERE, "fonts")
+    if os.path.isdir(fdir):
+        for name in sorted(os.listdir(fdir)):
+            if name.lower().endswith((".ttf", ".otf", ".ttc")):
+                return os.path.join(fdir, name)
+    for p in JP_FONT_CANDIDATES:
+        if os.path.isfile(p):
+            return p
+    try:
+        return pygame.font.match_font(list(JP_FONT_NAMES))
+    except Exception:
+        return None
 
 
-def on_pad(val):
-    global current_editable_index
-    key = editable_field_keys[current_editable_index]
+def _jp_font_usable(path):
+    """True if the font file loads and really draws Japanese (not tofu boxes)."""
+    if not path:
+        return False
+    try:
+        f = pygame.font.Font(path, 20)
+        a, b = f.render("保", True, (255, 255, 255)), f.render("\uffff", True, (255, 255, 255))
+        return a.get_width() > 0 and pygame.image.tostring(a, "RGBA") != pygame.image.tostring(b, "RGBA")
+    except Exception:
+        return False
 
-    if val.isdigit():
-        fields[key] += val
-    elif val == 'CLR':
-        fields[key] = ''
-    elif val == 'ENT':
-        current_editable_index = (current_editable_index + 1) % len(editable_field_keys)
-    elif val == 'ADJ':
-        send_phase3_sensadj()
-    elif val == 'RESET':
-        # This GUI is intentionally 1ch. The legacy Phase3 packet still carries
-        # CH2 fields, therefore send zero for CH2 without exposing it in the UI.
-        send_phase3_reset(
-            int(fields['SET_LENGTH'] or 0),
-            int(fields['SET_TENSION'] or 0),
-            0,
-            0,
-        )
-    elif val == 'SEND':
-        # Same policy as RESET: CH2 remains protocol-compatible but unused.
-        send_phase3_tension(
-            int(fields['SET_TENSION'] or 0),
-            0,
-        )
+
+JP_FONT_PATH = find_jp_font()
+USE_JP = _jp_font_usable(JP_FONT_PATH)
+if not USE_JP:
+    JP_FONT_PATH = None
+
+
+def tr(jp, en):
+    """Japanese text when a Japanese font is available, else English."""
+    return jp if USE_JP else en
+
+
+_font_cache = {}
+
+
+def ui_font(px, bold=False):
+    key = (px, bold)
+    f = _font_cache.get(key)
+    if f is None:
+        f = pygame.font.Font(JP_FONT_PATH, px) if USE_JP else pygame.font.Font(None, max(8, int(px * 1.0)))
+        f.set_bold(bool(bold))
+        _font_cache[key] = f
+    return f
+
+
+# ------------------------------------------
+# 設計座標(800x480)から実画面への変換
+# ------------------------------------------
+DW, DH = 800, 480
+SX, SY = SCREEN_W / DW, SCREEN_H / DH
+FS = min(SX, SY)
+
+
+def R(x, y, w, h):
+    return pygame.Rect(round(x * SX), round(y * SY), max(1, round(w * SX)), max(1, round(h * SY)))
+
+
+def F(px, bold=False):
+    return ui_font(max(8, round(px * FS)), bold)
 
 
 # ==========================================
@@ -467,36 +532,6 @@ class Dropdown:
         return None
 
 
-# ==========================================
-# 4. 配置
-# ==========================================
-buttons = []
-buttons.append(Button((0.05, 0.05, 0.15, 0.08), 'SAFE ON',  lambda: send_phase3_safe(True)))
-buttons.append(Button((0.22, 0.05, 0.15, 0.08), 'SAFE OFF', lambda: send_phase3_safe(False)))
-buttons.append(Button((0.85, 0.02, 0.12, 0.06), 'EXIT', lambda: pygame.event.post(pygame.event.Event(pygame.QUIT)), color=(180, 50, 50)))
-# v3.7: reboot this Pi (opens a confirmation dialog; see section 4b).
-# v3.9: EXIT / REBOOT / WIFI SCAN / WIFI SETUP are evenly spaced (pitch 0.13).
-buttons.append(Button((0.85, 0.15, 0.12, 0.06), 'REBOOT', lambda: open_reboot_confirm(), color=(190, 110, 40)))
-# v3.8: live Wi-Fi signal monitor (two steps below REBOOT; see section 4c).
-WIFI_BTN_COLOR_OFF = (50, 110, 130)
-WIFI_BTN_COLOR_ON = (50, 140, 90)
-wifi_button = Button((0.85, 0.28, 0.12, 0.06), 'WIFI SCAN', lambda: toggle_wifi_monitor(),
-                     color=WIFI_BTN_COLOR_OFF, text_font=small_font)
-buttons.append(wifi_button)
-# v3.9: Wi-Fi setup page (SSID list + on-screen keyboard; see section 4d).
-buttons.append(Button((0.85, 0.41, 0.12, 0.06), 'WIFI SETUP', lambda: open_wsetup(),
-                      color=(110, 90, 150), text_font=small_font))
-
-pad_layout = [['7','8','9','CLR'],['4','5','6','ENT'],['1','2','3','SEND'],['0','ADJ','RESET','']]
-for r, row in enumerate(pad_layout):
-    for c, lbl in enumerate(row):
-        if not lbl:
-            continue
-        buttons.append(Button((0.62 + c*0.09, 0.52 + r*0.11, 0.08, 0.10), lbl, lambda l=lbl: on_pad(l)))
-
-port_dropdown = Dropdown((0.40, 0.05, 0.25, 0.08), font)
-
-
 def log_note(text):
     """Write an operator mark into the evidence log (no effect on control)."""
     if logger is not None:
@@ -507,80 +542,96 @@ def log_note(text):
 
 
 # ==========================================
-# 4b. Pi REBOOT (v3.7)
+# 4b. Pi の再起動 / 電源断 (v3.7 REBOOT; v4.0 で SHUTDOWN を追加し EXIT を廃止)
 # ==========================================
-REBOOT_CONFIRM_TIMEOUT_S = 10.0   # confirmation dialog closes itself
-REBOOT_WAIT_TIMEOUT_S = 60.0      # accepted but SIGTERM never came -> resume UI
-REBOOT_PRE_WAIT_S = 0.5            # pause after the log is closed and synced
-REBOOT_COMMANDS = (
-    ['systemctl', 'reboot', '--no-ask-password'],
-    ['sudo', '-n', 'systemctl', 'reboot', '--no-ask-password'],
-)
+CONFIRM_TIMEOUT_S = 15.0          # 確認画面は、操作がなければ自分で閉じる
+POWER_WAIT_TIMEOUT_S = 60.0       # 受け付けられたのに SIGTERM が来ない -> UI とログを戻す
+POWER_PRE_WAIT_S = 1.0            # ログを閉じて sync したあと、コマンドを出すまでの待ち
+POWER_COMMANDS = {
+    'reboot': (
+        ['systemctl', 'reboot', '--no-ask-password'],
+        ['sudo', '-n', 'systemctl', 'reboot', '--no-ask-password'],
+    ),
+    'poweroff': (
+        ['systemctl', 'poweroff', '--no-ask-password'],
+        ['sudo', '-n', 'systemctl', 'poweroff', '--no-ask-password'],
+    ),
+}
+POWER_NOTE = {'reboot': 'REBOOT', 'poweroff': 'SHUTDOWN'}
 
-reboot_confirm_open = False
-reboot_confirm_deadline = 0.0
-reboot_requested = False          # True once the OS accepted the reboot
-reboot_requested_at = 0.0
-
-
-def open_reboot_confirm():
-    global reboot_confirm_open, reboot_confirm_deadline
-    reboot_confirm_open = True
-    reboot_confirm_deadline = time.monotonic() + REBOOT_CONFIRM_TIMEOUT_S
-
-
-def close_reboot_confirm():
-    global reboot_confirm_open
-    reboot_confirm_open = False
+power_requested = None            # None / 'reboot' / 'poweroff'(OS が受け付けたあと)
+power_requested_at = 0.0
+power_logger_closed = False       # True の間、ログは閉じている(受け付けられなければ開き直す)
 
 
-def run_reboot():
-    """Ask the OS to reboot the Pi. The GUI is NOT torn down here: when the OS
-    accepts, systemd stops this session with SIGTERM and the handler below
-    ends the main loop normally (stop_serial, logger.stop, fsync). If the OS
-    refuses, the GUI keeps running and reports why."""
-    global reboot_confirm_open, reboot_requested, reboot_requested_at
-    reboot_confirm_open = False
+def run_power(kind):
+    """Pi の再起動/電源断を OS に依頼する。ログを先に閉じる(NOTE -> STOP/SUMMARY -> fsync -> sync)。
+    OS が受け付けると、systemd がこのセッションを SIGTERM で止め、終了処理(finally)に入る。
+    断られた場合は、ログを開き直して GUI を続ける。"""
+    global power_requested, power_requested_at, power_logger_closed
+    note = POWER_NOTE[kind]
     last_error = 'no command ran'
-    # Close the log first: once the OS starts the reboot the session is stopped
-    # within a second and the logger would never get to write STOP/SUMMARY.
     had_logger = logger is not None
     if had_logger:
-        log_note('REBOOT')
+        log_note(note)
         comm.set_log_hook(None)
         logger.stop()
+        power_logger_closed = True
         try:
             os.sync()
         except (AttributeError, OSError):
             pass
-        time.sleep(REBOOT_PRE_WAIT_S)
-    for cmd in REBOOT_COMMANDS:
+        time.sleep(POWER_PRE_WAIT_S)
+    for cmd in POWER_COMMANDS[kind]:
         try:
             r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True,
                                text=True, timeout=10)
-        except Exception as e:  # missing binary, timeout, ...
+        except Exception as e:  # コマンドが無い、時間切れ、など
             last_error = f"{cmd[0]}: {e}"
             continue
         if r.returncode == 0:
-            NTC_1A_utils.out('[UI] REBOOT accepted by OS')
-            reboot_requested = True
-            reboot_requested_at = time.monotonic()
+            NTC_1A_utils.out(f'[UI] {note} accepted by OS')
+            power_requested = kind
+            power_requested_at = time.monotonic()
             return True
         tail = (r.stderr or r.stdout or '').strip().splitlines()
         last_error = f"{' '.join(cmd[:2])} rc={r.returncode} {tail[-1] if tail else ''}".strip()
-    NTC_1A_utils.out(f"[UI] REBOOT FAILED: {last_error[:60]}")
-    if had_logger:
-        start_logger()          # new log part; the old one is already closed
-        log_note('REBOOT FAILED')
+    NTC_1A_utils.out(f"[UI] {note} FAILED: {last_error[:60]}")
+    resume_logger(f'{note} FAILED')
     return False
 
 
-reboot_confirm_buttons = [
-    Button((0.29, 0.52, 0.19, 0.10), 'CANCEL', close_reboot_confirm, color=(70, 90, 110)),
-    Button((0.52, 0.52, 0.19, 0.10), 'REBOOT', run_reboot, color=(190, 70, 50)),
-]
-REBOOT_DIALOG_RECT = pygame.Rect(int(SCREEN_W*0.25), int(SCREEN_H*0.30),
-                                 int(SCREEN_W*0.50), int(SCREEN_H*0.40))
+def resume_logger(note_text):
+    """閉じたログを、新しいファイルとして開き直す(電源断/再起動が成立しなかったとき)。"""
+    global power_logger_closed
+    if power_logger_closed and not args.no_log:
+        start_logger()
+        log_note(note_text)
+    power_logger_closed = False
+
+
+# 確認画面(設計座標)。confirm_dlg が None でなければ、表示中。
+confirm_dlg = None
+
+
+def open_confirm(title, lines, yes_label, yes_action, danger=True):
+    global confirm_dlg
+    confirm_dlg = {
+        'title': title, 'lines': lines, 'yes_label': yes_label, 'yes': yes_action,
+        'danger': danger, 'deadline': time.monotonic() + CONFIRM_TIMEOUT_S,
+    }
+
+
+def close_confirm():
+    global confirm_dlg
+    confirm_dlg = None
+
+
+def confirm_yes():
+    global confirm_dlg
+    dlg, confirm_dlg = confirm_dlg, None
+    if dlg:
+        dlg['yes']()
 
 
 # ==========================================
@@ -673,16 +724,12 @@ def toggle_wifi_monitor():
         wifi_stop_event.set()
         wifi_monitor_on = False
         wifi_state = {'status': 'OFF'}
-        wifi_button.label = 'WIFI SCAN'
-        wifi_button.base_color = WIFI_BTN_COLOR_OFF
     else:
         wifi_stop_event = threading.Event()
         wifi_state = {'status': 'WAIT'}
         wifi_thread = threading.Thread(target=_wifi_worker, args=(wifi_stop_event,), daemon=True)
         wifi_thread.start()
         wifi_monitor_on = True
-        wifi_button.label = 'WIFI STOP'
-        wifi_button.base_color = WIFI_BTN_COLOR_ON
 
 
 def wifi_quality(dbm):
@@ -1314,24 +1361,6 @@ for _sig_name in ('SIGTERM', 'SIGHUP'):
         pass
 
 
-# Operator marks for remote-site analysis (e.g. correlate noise with motor state).
-# Placed in the free band between the setting fields and the on-screen log.
-buttons.append(Button((0.22, 0.49, 0.10, 0.07), 'RUN',  lambda: log_note('RUN'),  color=(60,110,80),  text_font=small_font))
-buttons.append(Button((0.33, 0.49, 0.10, 0.07), 'STOP', lambda: log_note('STOP'), color=(120,80,70), text_font=small_font))
-buttons.append(Button((0.44, 0.49, 0.10, 0.07), 'MARK', lambda: log_note('MARK'), color=(80,90,120), text_font=small_font))
-
-
-def toggle_test_panel():
-    global test_panel_open, raw_input_active
-    if not TEST_MODE_ENABLED:
-        return
-    test_panel_open = not test_panel_open
-    if not test_panel_open:
-        raw_input_active = False
-
-
-test_toggle = Button((0.05, 0.49, 0.13, 0.07), 'TEST', toggle_test_panel, color=(90,90,110), text_font=small_font)
-
 TEST_PANEL_RECT = pygame.Rect(int(SCREEN_W*0.03), int(SCREEN_H*0.43), int(SCREEN_W*0.54), int(SCREEN_H*0.21))
 RAW_RECT = pygame.Rect(int(SCREEN_W*0.23), int(SCREEN_H*0.565), int(SCREEN_W*0.24), int(SCREEN_H*0.052))
 
@@ -1352,16 +1381,653 @@ def raw_send_action():
 test_buttons.append(Button((0.49, 0.565, 0.07, 0.052), 'RAW', raw_send_action, color=(90,80,110), text_font=tiny_font))
 
 
+
 # ==========================================
-# 5. メインループ
+# 5. 画面の状態・部品(v4.0)
 # ==========================================
+# 配色(画面イメージ NTC-1A_2ch_GUI_*.svg に合わせる)
+C_BG = (20, 24, 28)
+C_PANEL = (29, 36, 43)
+C_PANEL2 = (23, 28, 33)
+C_BORDER = (51, 64, 74)
+C_BORDER2 = (74, 90, 102)
+C_KEY = (42, 52, 61)
+C_TEXT = (232, 237, 241)
+C_DIM = (159, 176, 188)
+C_DIM2 = (125, 142, 154)
+C_OK = (61, 220, 151)
+C_ACCENT = (43, 179, 154)
+C_WARN = (255, 199, 102)
+C_WARN_BG = (58, 44, 16)
+C_WARN_BD = (240, 160, 48)
+C_RED = (181, 68, 46)
+C_ERR = (255, 107, 90)
+C_INPUT_BG = (16, 21, 26)
+C_SEL_BG = (15, 43, 39)
+
+MAINT_IDLE_RETURN_S = 0       # >0: 保守モード(画面操作で入った場合のみ)を、この秒数の無操作で利用者モードへ戻す。既定は無効
+CH2_ENABLED = False           # 段階1: 通信モジュールは1ポート=CH1のみ。段階2(ChannelLink)で True にできる
+MAX_DIGITS = {'tens': 3, 'preset': 8}   # TC106 へ送る範囲: 張力 0..255、長さ 0..16777215(通信モジュールが検査する)
+
+ui_mode = 'maint' if MAINT_AT_START else 'user'     # 'user' / 'maint'
+ui_screen = 'main'                                  # 'main' / 'menu' / 'test'
+ch_vals = {1: {'tens': '', 'preset': ''}, 2: {'tens': '', 'preset': ''}}
+sel_field = (1, 'tens')
+last_tx = {1: None, 2: None, 'adj': None}           # {'text', 'time', 'ok'}
+field_rects = []                                    # 描画のたびに作り直す: [((ch, key), Rect)]
+last_input_t = time.monotonic()
+
+test_panel_open = False       # ui_screen == 'test' のとき True(従来の変数名を残す)
+raw_hex_text = ""
+raw_input_active = False
+
+# 時刻同期の状態(timedatectl を 30 秒ごとに読むだけ。何も変更しない)
+clock_state = {'sync': None}
+
+
+def _clock_worker():
+    while True:
+        sync = None
+        try:
+            r = subprocess.run(['timedatectl', 'show', '-p', 'NTPSynchronized', '--value'],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=3)
+            v = (r.stdout or '').strip().lower()
+            sync = True if v == 'yes' else False if v == 'no' else None
+        except Exception:
+            sync = None
+        clock_state['sync'] = sync
+        time.sleep(30.0)
+
+
+threading.Thread(target=_clock_worker, name='clock-state', daemon=True).start()
+
+
+def editable_fields():
+    out = [(1, 'tens'), (1, 'preset')]
+    if CH2_ENABLED:
+        out += [(2, 'tens'), (2, 'preset')]
+    return out
+
+
+def port_is_open():
+    s = getattr(comm, 'ser', None)
+    try:
+        return bool(s is not None and s.is_open)
+    except Exception:
+        return False
+
+
+def link_count():
+    return 1 if port_is_open() else 0        # 段階1: CH1 のポートだけ
+
+
+def connected_channels():
+    return [1] + ([2] if CH2_ENABLED else [])
+
+
+def _record_tx(chn, text, ok):
+    last_tx[chn] = {'text': text, 'time': time.strftime('%H:%M:%S'), 'ok': bool(ok)}
+
+
+def do_send(chn):
+    """SEND. 段階1では CH1 のみ。CH2 の送信は段階2(ChannelLink)で実装する。"""
+    if chn not in connected_channels():
+        return False
+    v = ch_vals[chn]
+    tens = int(v['tens'] or 0)
+    ok = send_phase3_tension(tens, 0)
+    _record_tx(chn, f"SEND TENSION={tens}", ok)
+    return ok
+
+
+def do_reset(chn):
+    if chn not in connected_channels():
+        return False
+    v = ch_vals[chn]
+    preset, tens = int(v['preset'] or 0), int(v['tens'] or 0)
+    ok = send_phase3_reset(preset, tens, 0, 0)
+    _record_tx(chn, f"RESET PRESET={preset} TENSION={tens}", ok)
+    return ok
+
+
+def do_sensadj():
+    ok = send_phase3_sensadj()
+    last_tx['adj'] = {'text': 'SENS ADJ', 'time': time.strftime('%H:%M:%S'), 'ok': bool(ok)}
+    return ok
+
+
+def send_all():
+    for c in connected_channels():
+        do_send(c)
+
+
+def ask_reset(chn=None):
+    chs = connected_channels() if chn is None else [chn]
+    names = '・'.join(f'CH{c}' for c in chs)
+    other = [c for c in (1, 2) if c not in chs]
+    lines = [tr(f'{names} の PRESET と SET TENSION を送り、RESET します。',
+                f'Send PRESET and SET TENSION of {names} and RESET.')]
+    if other and not CH2_ENABLED:
+        lines.append(tr('CH2 は未使用のため送りません。', 'CH2 is not in use and is not sent.'))
+    open_confirm(tr('RESET を送信しますか?', 'Send RESET?'), lines,
+                 tr('RESET を送る', 'Send RESET'), lambda: [do_reset(c) for c in chs])
+
+
+def ask_sensadj():
+    open_confirm(tr('SENS ADJ を送信しますか?', 'Send SENS ADJ?'),
+                 [tr('SENS ADJ コマンドを TC106 へ送ります。', 'Sends the SENS ADJ command to the TC106.')],
+                 tr('SENS ADJ を送る', 'Send SENS ADJ'), do_sensadj)
+
+
+def on_digit(d):
+    c, k = sel_field
+    if len(ch_vals[c][k]) < MAX_DIGITS[k]:
+        ch_vals[c][k] += d
+
+
+def on_clear():
+    c, k = sel_field
+    ch_vals[c][k] = ''
+
+
+def on_enter():
+    global sel_field
+    order = editable_fields()
+    sel_field = order[(order.index(sel_field) + 1) % len(order)] if sel_field in order else order[0]
+
+
+def set_ui_mode(new, how):
+    """モード切替。通信・ログ・入力値には触れない。切替はログに NOTE として残す。"""
+    global ui_mode, ui_screen, last_input_t
+    if new == ui_mode:
+        return
+    old, ui_mode, ui_screen = ui_mode, new, 'main'
+    last_input_t = time.monotonic()
+    log_note(f'UI MODE {old}->{new} ({how})')
+    rebuild_main_buttons()
+    rebuild_menu_buttons()
+
+
+def go_maint_confirm():
+    open_confirm(tr('保守モードにしますか?', 'Switch to maintenance mode?'),
+                 [tr('保守・試験用の画面です。通信とログは続きます。', 'For maintenance and tests. Communication and logging continue.'),
+                  tr('SEND / RESET は CH ごとに押します。', 'SEND / RESET are per channel.')],
+                 tr('保守モードにする', 'Maintenance mode'), lambda: set_ui_mode('maint', 'menu'), danger=False)
+
+
+class DButton:
+    """設計座標(800x480)で置くボタン。label / enabled は関数でもよい。"""
+    def __init__(self, rect, label, action, color=C_KEY, fg=C_TEXT, size=16, bold=True,
+                 enabled=True, border=C_BORDER2):
+        self.rect = R(*rect)
+        self.label, self.action, self.color, self.fg = label, action, color, fg
+        self.size, self.bold, self.enabled, self.border = size, bold, enabled, border
+        self.pressed = False
+
+    def is_enabled(self):
+        return self.enabled() if callable(self.enabled) else self.enabled
+
+    def draw(self, surf):
+        en = self.is_enabled()
+        col = self.color() if callable(self.color) else self.color
+        fg = self.fg
+        if not en:
+            col, fg = (34, 38, 44), (105, 116, 125)
+        elif self.pressed:
+            col = tuple(max(0, int(c * 0.7)) for c in col)
+        pygame.draw.rect(surf, col, self.rect, 0, 8)
+        if self.border and en:
+            pygame.draw.rect(surf, self.border, self.rect, 1, 8)
+        text = self.label() if callable(self.label) else self.label
+        lines = text.split('\n')
+        f = F(self.size, self.bold)
+        imgs = [f.render(t, True, fg) for t in lines]
+        total = sum(i.get_height() for i in imgs)
+        y = self.rect.centery - total // 2
+        for img in imgs:
+            surf.blit(img, (self.rect.centerx - img.get_width() // 2, y))
+            y += img.get_height()
+
+    def handle(self, pos, is_down):
+        if not self.is_enabled():
+            self.pressed = False
+            return
+        if is_down and self.rect.collidepoint(pos):
+            self.pressed = True
+        elif (not is_down) and self.pressed:
+            self.pressed = False
+            if self.rect.collidepoint(pos):
+                self.action()
+
+
+def text_at(surf, text, x, cy, size, color, align='l', bold=False):
+    """設計座標の (x, 縦の中心 cy) に文字を置く。align: l / c / r。"""
+    img = F(size, bold).render(text, True, color)
+    X, Y = round(x * SX), round(cy * SY) - img.get_height() // 2
+    if align == 'c':
+        X -= img.get_width() // 2
+    elif align == 'r':
+        X -= img.get_width()
+    surf.blit(img, (X, Y))
+    return img.get_width() / SX
+
+
+# ---- メイン画面のボタン(モードごと) ----
+main_buttons = []
+
+
+def rebuild_main_buttons():
+    global main_buttons
+    b = []
+    geo = GEOM[ui_mode]
+    py = geo['pad_y']
+    keys = [['7', '8', '9'], ['4', '5', '6'], ['1', '2', '3']]
+    for ri, row in enumerate(keys):
+        for ci, k in enumerate(row):
+            b.append(DButton((8 + ci * 98, py + ri * 54, 92, 48), k, lambda d=k: on_digit(d), size=22))
+    b.append(DButton((8, py + 162, 286, 48), '0', lambda: on_digit('0'), size=22))
+    b.append(DButton((312, py, 238, 48), 'SENS ADJ', ask_sensadj, color=C_PANEL, size=15))
+    b.append(DButton((312, py + 54, 238, 48), 'CLEAR', on_clear, color=C_PANEL, size=15))
+    b.append(DButton((312, py + 108, 238, 48), 'ENTER', on_enter, color=C_PANEL, size=15))
+    b.append(DButton((312, py + 162, 238, 48), tr('MENU(Wi-Fi・電源)', 'MENU'),
+                     lambda: open_screen('menu'), color=C_PANEL2, fg=C_DIM, size=14, bold=False, border=C_BORDER))
+    if ui_mode == 'user':
+        b.append(DButton((556, py, 238, 102), 'SEND', send_all, color=C_ACCENT, fg=(6, 32, 27), size=24, border=None))
+        b.append(DButton((556, py + 108, 238, 102), 'RESET', lambda: ask_reset(None), color=C_RED,
+                         fg=(255, 255, 255), size=24, border=None))
+    else:
+        for ci, c in enumerate((1, 2)):
+            x = 556 + ci * 122
+            en = (lambda c=c: c in connected_channels())
+            b.append(DButton((x, py, 116, 102), f'SEND\nCH{c}', lambda c=c: do_send(c), color=C_ACCENT,
+                             fg=(6, 32, 27), size=21, enabled=en, border=None))
+            b.append(DButton((x, py + 108, 116, 102), f'RESET\nCH{c}', lambda c=c: ask_reset(c), color=C_RED,
+                             fg=(255, 255, 255), size=21, enabled=en, border=None))
+    main_buttons = b
+
+
+GEOM = {
+    'user': {'panel_y': 46, 'panel_h': 150, 'row0': 78, 'pitch': 38, 'row_h': 32, 'pad_y': 202, 'rows': 3},
+    'maint': {'panel_y': 50, 'panel_h': 168, 'row0': 78, 'pitch': 34, 'row_h': 28, 'pad_y': 224, 'rows': 4},
+}
+
+
+def open_screen(name):
+    global ui_screen, test_panel_open, raw_input_active
+    ui_screen = name
+    test_panel_open = (name == 'test')
+    if name != 'test':
+        raw_input_active = False
+
+
+rebuild_main_buttons()
+
+
+# ---- 描画の部品 ----
+UNIT_TENS, UNIT_LEN = 'gf', 'm'   # 承認済みの画面イメージに合わせた表記。実機の単位は要確認(TC106 の設定値)
+UNIT_ADC = 'ADC'                  # TENS ADC は 0..1023 の ADC 値。gf には換算しない(校正が済むまで)
+
+
+def dashed_rect(surf, rect, color, width=1, dash=6, gap=4):
+    x0, y0, x1, y1 = rect.left, rect.top, rect.right - 1, rect.bottom - 1
+    for (ax, ay, bx, by) in ((x0, y0, x1, y0), (x0, y1, x1, y1), (x0, y0, x0, y1), (x1, y0, x1, y1)):
+        length = max(abs(bx - ax), abs(by - ay))
+        pos = 0
+        while pos < length:
+            end = min(length, pos + dash)
+            t0, t1 = pos / length, end / length
+            pygame.draw.line(surf, color, (ax + (bx - ax) * t0, ay + (by - ay) * t0),
+                             (ax + (bx - ax) * t1, ay + (by - ay) * t1), width)
+            pos += dash + gap
+
+
+def chip(surf, x, parts, dot=None, fill=C_PANEL, border=C_BORDER):
+    imgs = [F(14, b).render(t, True, c) for (t, c, b) in parts]
+    tw = sum(i.get_width() for i in imgs) / SX
+    w = tw + 24 + (16 if dot else 0)
+    rect = R(x, 12, w, 32)
+    pygame.draw.rect(surf, fill, rect, 0, 6)
+    pygame.draw.rect(surf, border, rect, 1, 6)
+    cx = x + 12
+    if dot:
+        kind, color = dot
+        center = (round((cx + 5) * SX), round(28 * SY))
+        if kind == 'fill':
+            pygame.draw.circle(surf, color, center, max(3, round(5 * FS)))
+        else:
+            pygame.draw.circle(surf, color, center, max(3, round(4 * FS)), 2)
+        cx += 16
+    px = round(cx * SX)
+    for img in imgs:
+        surf.blit(img, (px, rect.centery - img.get_height() // 2))
+        px += img.get_width()
+    return x + w + 8
+
+
+def rx_chip_style(status):
+    if status == 'OK':
+        return ('fill', C_OK), C_OK
+    if status == 'LOST':
+        return ('fill', C_ERR), C_ERR
+    return ('ring', C_WARN), C_WARN
+
+
+def draw_status_band(surf, tel):
+    text_at(surf, 'NTC-1A', 8, 28, 20, C_TEXT, 'l', True)
+    x = 96
+    dot, col = rx_chip_style(tel['rx_status'])
+    x = chip(surf, x, [('CH1 RX ', C_TEXT, False), (tel['rx_status'], col, True)], dot=dot)
+    if CH2_ENABLED:
+        dot, col = rx_chip_style('WAIT')
+        x = chip(surf, x, [('CH2 RX ', C_TEXT, False), ('WAIT', col, True)], dot=dot)
+    else:
+        x = chip(surf, x, [('CH2 RX ', C_TEXT, False), (tr('未使用', 'UNUSED'), C_DIM, True)], dot=('ring', C_DIM))
+    x = chip(surf, x, [('LINK ', C_TEXT, False), (f'{link_count()}/2', C_TEXT, True)])
+    sync = clock_state['sync']
+    if sync:
+        x = chip(surf, x, [(tr('時刻 ', 'TIME '), C_TEXT, False), (tr('同期', 'SYNC'), C_OK, True)])
+    else:
+        x = chip(surf, x, [(tr('時刻 ', 'TIME '), C_WARN, False), (tr('未同期', 'NO SYNC') if sync is False else tr('不明', 'UNKNOWN'), C_WARN, True)],
+                 fill=C_WARN_BG, border=C_WARN_BD)
+    if ui_mode == 'maint':
+        x = chip(surf, x, [(tr('保守', 'MAINT'), C_WARN, True)], fill=C_WARN_BG, border=C_WARN_BD)
+        st = wifi_state if wifi_monitor_on else {}
+        if st.get('status') == 'OK':
+            lab, wcol = wifi_quality(st['signal'])
+            parts = [('Wi-Fi ', C_TEXT, False), (str(st['signal']), wcol, True)]
+        else:
+            parts = [('Wi-Fi ', C_DIM, False), ('--', C_DIM, True)]
+        chip(surf, x, parts)
+    # REC / ログの状態(右端)
+    if logger is None:
+        text_at(surf, 'LOG OFF', 792, 28, 14, C_DIM, 'r')
+    elif logger.healthy:
+        w = text_at(surf, 'REC', 792, 28, 14, C_DIM, 'r')
+        pygame.draw.circle(surf, C_ERR, (round((792 - w - 12) * SX), round(28 * SY)), max(3, round(5 * FS)))
+    else:
+        text_at(surf, 'LOG ERR', 792, 28, 14, C_ERR, 'r', True)
+
+
+def draw_panel(surf, c, tel):
+    geo = GEOM[ui_mode]
+    x = 8 if c == 1 else 404
+    enabled = c in connected_channels()
+    rect = R(x, geo['panel_y'], 388, geo['panel_h'])
+    pygame.draw.rect(surf, C_PANEL if enabled else C_PANEL2, rect, 0, 8)
+    if enabled:
+        pygame.draw.rect(surf, C_BORDER, rect, 1, 8)
+    else:
+        dashed_rect(surf, rect, C_BORDER2, 1, 7, 5)
+    text_at(surf, f'CH{c}', x + 8, geo['panel_y'] + 18, 18, C_TEXT if enabled else (203, 214, 222), 'l', True)
+    if c == 1:
+        text_at(surf, 'TC106 列A' if USE_JP else 'TC106 A', x + 380, geo['panel_y'] + 18, 12, C_DIM, 'r')
+    elif not enabled:
+        tag = R(x + 276, geo['panel_y'] + 3, 104, 20)
+        pygame.draw.rect(surf, C_WARN_BD, tag, 1, 4)
+        text_at(surf, tr('未接続(デモ)', 'NO LINK(demo)'), x + 328, geo['panel_y'] + 13, 12, C_WARN, 'c')
+    rows = [('SET TENSION', 'tens', UNIT_TENS, False), ('PRESET', 'preset', UNIT_LEN, False), ('COUNT', 'count', UNIT_LEN, True)]
+    if ui_mode == 'maint':
+        rows.append(('TENS ADC', 'adc', UNIT_ADC, True))
+    dim = tel['rx_status'] != 'OK'
+    for i, (label, key, unit, ro) in enumerate(rows):
+        top = geo['row0'] + i * geo['pitch']
+        text_at(surf, label, x + 8, top + geo['row_h'] / 2, 13, C_DIM)
+        box = R(x + 108, top, 228, geo['row_h'])
+        selected = enabled and (c, key) == sel_field
+        if not enabled or ro:
+            dashed_rect(surf, box, C_BORDER2, 1, 4, 3)
+            if not enabled:
+                val = '------'
+            elif key == 'count':
+                val = '------' if ui_mode == 'user' else ('---' if tel['wind_length'] is None else str(tel['wind_length']))
+            else:
+                val = '---' if tel['actual_tension'] is None else str(tel['actual_tension'])
+            vcol = C_DIM2 if (not enabled or dim or val.strip('-') == '') else (203, 214, 222)
+        else:
+            pygame.draw.rect(surf, C_SEL_BG if selected else C_INPUT_BG, box, 0, 5)
+            pygame.draw.rect(surf, C_ACCENT if selected else C_BORDER2, box, 2 if selected else 1, 5)
+            val = ch_vals[c][key]
+            vcol = C_TEXT
+            field_rects.append(((c, key), box))
+        img = F(20, True).render(val, True, vcol)
+        vx = box.right - round(8 * SX) - img.get_width()
+        surf.blit(img, (vx, box.centery - img.get_height() // 2))
+        if selected and int(time.monotonic() * 2) % 2 == 0:
+            cx = box.right - round(5 * SX)
+            pygame.draw.line(surf, C_ACCENT, (cx, box.top + round(5 * SY)), (cx, box.bottom - round(5 * SY)), max(2, round(2 * FS)))
+        text_at(surf, unit, x + 342, top + geo['row_h'] / 2 - 1, 12, C_DIM)
+
+
+def draw_tx_line(surf):
+    rect = R(8, 438, 784, 24)
+    pygame.draw.rect(surf, C_PANEL2, rect, 0, 5)
+    pygame.draw.rect(surf, C_BORDER, rect, 1, 5)
+    x = 16
+    x += text_at(surf, tr('最終送信', 'LAST TX'), x, 450, 12, C_DIM) + 14
+    for c in (1, 2):
+        t = last_tx[c]
+        x += text_at(surf, f'CH{c}', x, 450, 12, C_OK if c in connected_channels() else C_DIM2, 'l', True) + 6
+        if c not in connected_channels() or t is None:
+            x += text_at(surf, '--', x, 450, 12, C_DIM2) + 18
+        else:
+            res = tr('送出OK', 'TX OK') if t['ok'] else tr('送出失敗', 'TX FAIL')
+            x += text_at(surf, f"{t['text']} {t['time']} ", x, 450, 12, C_TEXT)
+            x += text_at(surf, res, x, 450, 12, C_OK if t['ok'] else C_ERR, 'l', True) + 18
+    t = last_tx['adj']
+    if t:
+        text_at(surf, f"ADJ {t['time']} " + ('OK' if t['ok'] else 'FAIL'), 784, 450, 12, C_DIM, 'r')
+
+
+def draw_main(surf, tel):
+    field_rects.clear()
+    draw_status_band(surf, tel)
+    draw_panel(surf, 1, tel)
+    draw_panel(surf, 2, tel)
+    for b in main_buttons:
+        b.draw(surf)
+    if ui_mode == 'maint':
+        draw_tx_line(surf)
+        hint = list(log_lines)[-1] if log_lines else ''
+        text_at(surf, hint[:90], 792, 474, 11, C_DIM2, 'r')
+    else:
+        text_at(surf, tr('設定欄を選んで数字を入力 → ENTER で確定 → SEND で送信',
+                         'Select a field, type digits, ENTER, then SEND'), 792, 474, 11, C_DIM2, 'r')
+
+
+# ---- MENU / TEST 画面 ----
+WIFI_PANEL_RECT = R(530, 64, 262, 214)
+port_dropdown = Dropdown((270 / DW, 64 / DH, 250 / DW, 40 / DH), small_font)
+menu_buttons = []
+
+
+def ask_power(kind):
+    if kind == 'poweroff':
+        open_confirm(tr('電源を切りますか?', 'Shut down the Raspberry Pi?'),
+                     [tr('ログを保存して閉じてから、電源断にします。', 'The log is saved and closed first, then the Pi powers off.'),
+                      tr('画面が消えて数秒たってから、電源を切ってください。', 'Wait a few seconds after the screen goes dark.'),
+                      tr('ESP32 / TC106 は動き続けます。', 'ESP32 / TC106 keep running.')],
+                     tr('電源断', 'Shut down'), lambda: run_power('poweroff'))
+    else:
+        open_confirm(tr('再起動しますか?', 'Reboot the Raspberry Pi?'),
+                     [tr('ログを保存して閉じてから、再起動します。', 'The log is saved and closed first, then the Pi reboots.'),
+                      tr('ESP32 / TC106 は動き続けます。', 'ESP32 / TC106 keep running.')],
+                     tr('再起動', 'Reboot'), lambda: run_power('reboot'))
+
+
+def switch_mode_from_menu():
+    if ui_mode == 'user':
+        go_maint_confirm()
+    else:
+        set_ui_mode('user', 'menu')
+
+
+def rebuild_menu_buttons():
+    global menu_buttons
+    b = []
+    b.append(DButton((640, 8, 152, 40), tr('戻る', 'BACK'), lambda: open_screen('main'), size=16))
+    b.append(DButton((8, 64, 250, 44),
+                     lambda: tr('保守モードへ', 'To maintenance') if ui_mode == 'user' else tr('利用者モードへ', 'To user mode'),
+                     switch_mode_from_menu, color=(52, 70, 96), size=15))
+    b.append(DButton((8, 116, 250, 44),
+                     lambda: tr('Wi-Fi 電波モニタ ', 'Wi-Fi monitor ') + ('ON' if wifi_monitor_on else 'OFF'),
+                     toggle_wifi_monitor, color=lambda: (50, 140, 90) if wifi_monitor_on else (50, 110, 130), size=15))
+    b.append(DButton((8, 168, 250, 44), tr('Wi-Fi 設定', 'WIFI SETUP'), open_wsetup, color=(110, 90, 150), size=15))
+    b.append(DButton((8, 220, 250, 44), tr('再起動', 'REBOOT'), lambda: ask_power('reboot'), color=(190, 110, 40), size=15))
+    b.append(DButton((8, 272, 250, 44), tr('電源断(SHUTDOWN)', 'SHUTDOWN'), lambda: ask_power('poweroff'),
+                     color=C_RED, fg=(255, 255, 255), size=15, border=None))
+    for i, m in enumerate(('RUN', 'STOP', 'MARK')):
+        col = {'RUN': (60, 110, 80), 'STOP': (120, 80, 70), 'MARK': (80, 90, 120)}[m]
+        b.append(DButton((270 + i * 86, 116, 78, 44), m, lambda m=m: log_note(m), color=col, size=14))
+    if ui_mode == 'maint':
+        b.append(DButton((270, 168, 122, 44), 'SAFE ON', lambda: send_phase3_safe(True), color=(90, 90, 110), size=14))
+        b.append(DButton((398, 168, 122, 44), 'SAFE OFF', lambda: send_phase3_safe(False), color=(90, 90, 110), size=14))
+        if TEST_MODE_ENABLED:
+            b.append(DButton((270, 220, 250, 44), tr('試験パネル(--test-mode)', 'TEST PANEL'),
+                             lambda: open_screen('test'), color=(90, 90, 110), size=14))
+    menu_buttons = b
+
+
+rebuild_menu_buttons()
+
+
+def draw_menu(surf):
+    text_at(surf, 'MENU', 16, 28, 20, C_TEXT, 'l', True)
+    text_at(surf, tr('現在: ', 'Now: ') + (tr('保守モード', 'MAINTENANCE') if ui_mode == 'maint' else tr('利用者モード', 'USER')),
+            140, 28, 14, C_WARN if ui_mode == 'maint' else C_DIM, 'l', True)
+    for b in menu_buttons:
+        b.draw(surf)
+    if ui_mode == 'maint':
+        text_at(surf, 'PORT', 270, 56, 11, C_DIM2)
+    if wifi_monitor_on:
+        draw_wifi_panel(surf)
+    else:
+        pygame.draw.rect(surf, C_PANEL2, WIFI_PANEL_RECT, 0, 6)
+        dashed_rect(surf, WIFI_PANEL_RECT, C_BORDER2, 1, 5, 4)
+        text_at(surf, tr('Wi-Fi 電波モニタ: OFF', 'Wi-Fi monitor: OFF'), 661, 171, 13, C_DIM, 'c')
+    for i, line in enumerate(list(log_lines)[-5:]):
+        text_at(surf, line[:100], 8, 336 + i * 22, 12, C_DIM2)
+    port_dropdown_visible = ui_mode == 'maint'
+    if port_dropdown_visible:
+        port_dropdown.draw(surf)
+
+
+test_back_btn = DButton((640, 8, 152, 40), tr('戻る', 'BACK'), lambda: open_screen('menu'), size=16)
+
+
+def draw_test_screen(surf):
+    text_at(surf, tr('試験パネル', 'TEST PANEL'), 16, 28, 20, C_TEXT, 'l', True)
+    text_at(surf, tr('保守用。TC106 パーサの回帰試験(--test-mode)', 'Phase3 parser regression tests (--test-mode)'), 160, 28, 12, C_DIM)
+    test_back_btn.draw(surf)
+    pygame.draw.rect(surf, (42, 42, 48), TEST_PANEL_RECT, 0, 6)
+    pygame.draw.rect(surf, (105, 105, 120), TEST_PANEL_RECT, 2, 6)
+    screen_title = tiny_font.render("Phase3 parser regression tests", True, (220, 220, 220))
+    surf.blit(screen_title, (TEST_PANEL_RECT.x + 8, TEST_PANEL_RECT.y + 4))
+    for b in test_buttons:
+        b.draw(surf)
+    pygame.draw.rect(surf, (25, 25, 28), RAW_RECT, 0, 3)
+    pygame.draw.rect(surf, (255, 255, 255) if raw_input_active else (120, 120, 120), RAW_RECT, 2, 3)
+    raw_txt = tiny_font.render(raw_hex_text[-34:] or "HEX...", True, (255, 255, 0) if raw_input_active else (190, 190, 190))
+    surf.blit(raw_txt, (RAW_RECT.x + 5, RAW_RECT.centery - raw_txt.get_height() // 2))
+
+
+# ---- 確認画面・電源断中の表示 ----
+confirm_cancel_btn = DButton((164, 270, 228, 56), tr('キャンセル', 'CANCEL'), close_confirm, size=20)
+confirm_yes_btn = DButton((404, 270, 228, 56), 'OK', confirm_yes, color=C_RED, fg=(255, 255, 255), size=20, border=None)
+
+
+def draw_confirm(surf):
+    dlg = confirm_dlg
+    dim = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
+    dim.fill((5, 8, 10, 184))
+    surf.blit(dim, (0, 0))
+    box = R(140, 120, 520, 240)
+    pygame.draw.rect(surf, C_PANEL, box, 0, 12)
+    pygame.draw.rect(surf, C_RED if dlg['danger'] else C_ACCENT, box, 2, 12)
+    text_at(surf, dlg['title'], 164, 152, 24, C_TEXT, 'l', True)
+    for i, line in enumerate(dlg['lines'][:3]):
+        text_at(surf, line, 164, 188 + i * 24, 15, (203, 214, 222))
+    confirm_yes_btn.label = dlg['yes_label']
+    confirm_yes_btn.color = C_RED if dlg['danger'] else C_ACCENT
+    confirm_cancel_btn.draw(surf)
+    confirm_yes_btn.draw(surf)
+    left = max(0, int(dlg['deadline'] - time.monotonic()) + 1)
+    text_at(surf, tr(f'{left} 秒で自動キャンセル', f'Auto-cancel in {left} s'), 400, 342, 12, C_DIM2, 'c')
+
+
+def draw_power_overlay(surf):
+    surf.fill((20, 20, 24))
+    if power_requested == 'poweroff':
+        text_at(surf, tr('電源を切っています…', 'Shutting down...'), 400, 210, 28, C_WARN, 'c', True)
+        text_at(surf, tr('画面が消えて数秒たってから、電源を切ってください。', 'Wait a few seconds after the screen goes dark.'),
+                400, 262, 16, (203, 214, 222), 'c')
+    else:
+        text_at(surf, tr('再起動しています…', 'Rebooting...'), 400, 230, 28, C_WARN, 'c', True)
+
+
+# ==========================================
+# 6. メインループ
+# ==========================================
+def handle_keydown(ev):
+    """ESC: 確認画面 -> 閉じる、MENU/試験パネル -> 戻る、メイン画面 -> 終了(ログは閉じる)。"""
+    global raw_hex_text, ui_screen, raw_input_active
+    if ev.key == pygame.K_ESCAPE:
+        if confirm_dlg is not None:
+            close_confirm()
+        elif power_requested:
+            pass
+        elif ui_screen == 'test':
+            open_screen('menu')
+        elif ui_screen == 'menu':
+            open_screen('main')
+        else:
+            raise SystemExit
+    elif ui_screen == 'test' and raw_input_active:
+        if ev.key == pygame.K_RETURN:
+            raw_send_action()
+        elif ev.key == pygame.K_BACKSPACE:
+            raw_hex_text = raw_hex_text[:-1]
+        else:
+            chx = ev.unicode.upper()
+            if chx in "0123456789ABCDEF ":
+                raw_hex_text += chx
+
+
+def handle_click(pos, is_down):
+    global sel_field, raw_input_active
+    if confirm_dlg is not None:
+        confirm_cancel_btn.handle(pos, is_down)
+        if confirm_dlg is not None:          # キャンセルで閉じた後は、OK を処理しない
+            confirm_yes_btn.handle(pos, is_down)
+        return
+    if ui_screen == 'main':
+        if is_down:
+            for key, rect in field_rects:
+                if rect.collidepoint(pos):
+                    sel_field = key
+        for b in main_buttons:
+            b.handle(pos, is_down)
+    elif ui_screen == 'menu':
+        if ui_mode == 'maint' and is_down:
+            new_port = port_dropdown.handle(pos)
+            if new_port:
+                NTC_1A_utils.out(f"[UI] Port change: {new_port}")
+                stop_serial()
+                start_serial_thread(new_port)
+        if not (ui_mode == 'maint' and port_dropdown.expanded):
+            for b in menu_buttons:
+                b.handle(pos, is_down)
+    elif ui_screen == 'test':
+        test_back_btn.handle(pos, is_down)
+        if is_down:
+            raw_input_active = RAW_RECT.collidepoint(pos)
+        for b in test_buttons:
+            b.handle(pos, is_down)
+
+
 try:
     while True:
-        # Refresh right-side read-only fields from one coherent telemetry snapshot.
+        now = time.monotonic()
         telemetry = get_telemetry()
-        fields['ACTUAL_TENSION'] = '---' if telemetry['actual_tension'] is None else str(telemetry['actual_tension'])
-        fields['WIND_LENGTH'] = '---' if telemetry['wind_length'] is None else str(telemetry['wind_length'])
-        fields['RX_STATUS'] = telemetry['rx_status']
 
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
@@ -1370,27 +2036,8 @@ try:
             if ev.type == pygame.KEYDOWN and wsetup_open:
                 wsetup_keydown(ev)
                 continue
-
             if ev.type == pygame.KEYDOWN:
-                if ev.key == pygame.K_ESCAPE:
-                    if reboot_confirm_open:
-                        close_reboot_confirm()
-                    elif reboot_requested:
-                        pass
-                    elif test_panel_open:
-                        test_panel_open = False
-                        raw_input_active = False
-                    else:
-                        raise SystemExit
-                elif test_panel_open and raw_input_active:
-                    if ev.key == pygame.K_RETURN:
-                        raw_send_action()
-                    elif ev.key == pygame.K_BACKSPACE:
-                        raw_hex_text = raw_hex_text[:-1]
-                    else:
-                        ch = ev.unicode.upper()
-                        if ch in "0123456789ABCDEF ":
-                            raw_hex_text += ch
+                handle_keydown(ev)
 
             click_pos = None
             is_down = False
@@ -1402,162 +2049,44 @@ try:
                 is_down = (ev.type == pygame.FINGERDOWN)
 
             if click_pos:
-                if reboot_requested:
+                last_input_t = now
+                if power_requested:
                     continue
                 if wsetup_open:
                     wsetup_click(click_pos, is_down)
                     continue
-                if reboot_confirm_open:
-                    for b in reboot_confirm_buttons:
-                        b.handle(click_pos, is_down)
-                    continue
-                if TEST_MODE_ENABLED:
-                    test_toggle.handle(click_pos, is_down)
+                handle_click(click_pos, is_down)
 
-                if TEST_MODE_ENABLED and test_panel_open:
-                    if is_down:
-                        raw_input_active = RAW_RECT.collidepoint(click_pos)
-                    for b in test_buttons:
-                        b.handle(click_pos, is_down)
-                    if TEST_PANEL_RECT.collidepoint(click_pos):
-                        continue
-
-                new_port = port_dropdown.handle(click_pos)
-                if new_port:
-                    NTC_1A_utils.out(f"[UI] Port change: {new_port}")
-                    stop_serial()
-                    start_serial_thread(new_port)
-
-                if not port_dropdown.expanded:
-                    for b in buttons:
-                        b.handle(click_pos, is_down)
-
-                    # Right ACTUAL/MONITOR fields are never selectable.
-                    if is_down:
-                        for editable_index, key in enumerate(editable_field_keys):
-                            idx = field_keys.index(key)
-                            col, row = idx // 3, idx % 3
-                            fx = int(SCREEN_W * (0.05 + col * 0.25))
-                            fy = int(SCREEN_H * (0.15 + row * 0.11))
-                            field_rect = pygame.Rect(
-                                fx + int(SCREEN_W*0.15), fy,
-                                int(SCREEN_W*0.08), int(SCREEN_H*0.08)
-                            )
-                            if field_rect.collidepoint(click_pos):
-                                current_editable_index = editable_index
-
-        if reboot_confirm_open and time.monotonic() > reboot_confirm_deadline:
-            close_reboot_confirm()
-        if wsetup_open and not wsetup_busy and time.monotonic() - wsetup_last_input > WSETUP_IDLE_S:
+        if confirm_dlg is not None and now > confirm_dlg['deadline']:
+            close_confirm()
+        if wsetup_open and not wsetup_busy and now - wsetup_last_input > WSETUP_IDLE_S:
             close_wsetup()
             NTC_1A_utils.out('[UI] WIFI SETUP: closed (idle)')
-        if reboot_requested and time.monotonic() - reboot_requested_at > REBOOT_WAIT_TIMEOUT_S:
-            reboot_requested = False
-            NTC_1A_utils.out('[UI] REBOOT: no shutdown signal within 60 s, UI resumed')
+        if power_requested and now - power_requested_at > POWER_WAIT_TIMEOUT_S:
+            NTC_1A_utils.out(f'[UI] {POWER_NOTE[power_requested]}: no shutdown signal within 60 s, UI resumed')
+            power_requested = None
+            resume_logger('POWER REQUEST TIMEOUT')
+        if (MAINT_IDLE_RETURN_S > 0 and ui_mode == 'maint' and not MAINT_AT_START
+                and now - last_input_t > MAINT_IDLE_RETURN_S and confirm_dlg is None and not wsetup_open):
+            set_ui_mode('user', 'idle')
 
-        # --- 描画処理 ---
-        screen.fill((30,30,35))
-        for b in buttons:
-            b.draw(screen)
-        _bt = tiny_font.render(f'{GUI_REVISION}  {BUILD_ID}', True, (110, 110, 120))
-        screen.blit(_bt, (6, SCREEN_H - _bt.get_height() - 3))
-
-        current_key = editable_field_keys[current_editable_index]
-
-        for idx, key in enumerate(field_keys):
-            col, row = idx // 3, idx % 3
-            lx = int(SCREEN_W * (0.05 + col * 0.25))
-            fy = int(SCREEN_H * (0.15 + row * 0.11))
-            screen.blit(font.render(label_map[key], True, (200,200,200)), (lx, fy + 5))
-
-            value_x = lx + int(SCREEN_W*0.15)
-            if key not in editable_field_keys:
-                value_x += int(SCREEN_W * RIGHT_MONITOR_VALUE_X_SHIFT)
-
-            rect = pygame.Rect(
-                value_x, fy,
-                int(SCREEN_W*0.08), int(SCREEN_H*0.08)
-            )
-
-            is_editable = key in editable_field_keys
-            is_current = key == current_key
-            if is_current:
-                border_color = (255,255,255)
-            elif is_editable:
-                border_color = (100,100,100)
-            else:
-                border_color = (75,110,125)
-            pygame.draw.rect(screen, border_color, rect, 2)
-
-            if is_current:
-                value_color = (255,255,0)
-            elif key == 'RX_STATUS':
-                value_color = (210,230,230)
-            else:
-                value_color = (255,255,255)
-
-            if key == 'ACTUAL_TENSION':
-                val_txt = render_fitted_actual_tension(fields[key], rect, value_color)
-            else:
-                val_txt = font.render(fields[key], True, value_color)
-            screen.blit(val_txt, (rect.right - val_txt.get_width() - 5, rect.y + 5))
-
-        for i, line in enumerate(list(log_lines)):
-            screen.blit(small_font.render(line, True, (150,150,150)), (int(SCREEN_W*0.05), int(SCREEN_H*0.65) + i*int(SCREEN_H*0.04)))
-
-        port_dropdown.draw(screen)
-
-        draw_wifi_panel(screen)
-
-        # Evidence-log indicator (top band, between the port selector and EXIT).
-        if logger is None:
-            log_label, log_color = 'LOG OFF', (140, 140, 140)
-        elif logger.healthy:
-            log_label, log_color = logger.status_text(), (120, 200, 120)
-        else:
-            log_label, log_color = logger.status_text(), (230, 90, 90)
-        screen.blit(tiny_font.render(log_label, True, log_color),
-                    (int(SCREEN_W * 0.67), int(SCREEN_H * 0.075)))
-
-        if TEST_MODE_ENABLED:
-            test_toggle.draw(screen)
-
-        if TEST_MODE_ENABLED and test_panel_open:
-            pygame.draw.rect(screen, (42,42,48), TEST_PANEL_RECT, 0, 6)
-            pygame.draw.rect(screen, (105,105,120), TEST_PANEL_RECT, 2, 6)
-            title = tiny_font.render("Phase3 parser regression tests", True, (220,220,220))
-            screen.blit(title, (TEST_PANEL_RECT.x + 8, TEST_PANEL_RECT.y + 4))
-            for b in test_buttons:
-                b.draw(screen)
-
-            pygame.draw.rect(screen, (25,25,28), RAW_RECT, 0, 3)
-            pygame.draw.rect(screen, (255,255,255) if raw_input_active else (120,120,120), RAW_RECT, 2, 3)
-            visible_raw = raw_hex_text[-34:]
-            raw_txt = tiny_font.render(visible_raw or "HEX...", True, (255,255,0) if raw_input_active else (190,190,190))
-            screen.blit(raw_txt, (RAW_RECT.x + 5, RAW_RECT.centery - raw_txt.get_height()//2))
-
-        if wsetup_open:
+        # --- 描画 ---
+        screen.fill(C_BG)
+        if power_requested:
+            draw_power_overlay(screen)
+        elif wsetup_open:
             draw_wsetup(screen)
-
-        if reboot_confirm_open:
-            dim = pygame.Surface((SCREEN_W, SCREEN_H), pygame.SRCALPHA)
-            dim.fill((0, 0, 0, 160))
-            screen.blit(dim, (0, 0))
-            pygame.draw.rect(screen, (45, 45, 52), REBOOT_DIALOG_RECT, 0, 8)
-            pygame.draw.rect(screen, (190, 110, 40), REBOOT_DIALOG_RECT, 3, 8)
-            t1 = font.render('Reboot this Raspberry Pi?', True, (255, 255, 255))
-            screen.blit(t1, (REBOOT_DIALOG_RECT.centerx - t1.get_width()//2, REBOOT_DIALOG_RECT.y + int(SCREEN_H*0.05)))
-            t2 = tiny_font.render('GUI and logging stop. ESP32 / TC106 keep running.', True, (210, 210, 210))
-            screen.blit(t2, (REBOOT_DIALOG_RECT.centerx - t2.get_width()//2, REBOOT_DIALOG_RECT.y + int(SCREEN_H*0.14)))
-            left = max(0, int(reboot_confirm_deadline - time.monotonic()) + 1)
-            t3 = tiny_font.render(f'Auto-cancel in {left} s', True, (160, 160, 160))
-            screen.blit(t3, (REBOOT_DIALOG_RECT.centerx - t3.get_width()//2, REBOOT_DIALOG_RECT.y + int(SCREEN_H*0.19)))
-            for b in reboot_confirm_buttons:
-                b.draw(screen)
-        elif reboot_requested:
-            screen.fill((20, 20, 24))
-            t1 = font.render('REBOOTING...', True, (255, 200, 90))
-            screen.blit(t1, (SCREEN_W//2 - t1.get_width()//2, SCREEN_H//2 - t1.get_height()//2))
+        else:
+            if ui_screen == 'main':
+                draw_main(screen, telemetry)
+            elif ui_screen == 'menu':
+                draw_menu(screen)
+            else:
+                draw_test_screen(screen)
+            bt = tiny_font.render(f'{GUI_REVISION}  {BUILD_ID}', True, (110, 110, 120))
+            screen.blit(bt, (6, SCREEN_H - bt.get_height() - 3))
+            if confirm_dlg is not None:
+                draw_confirm(screen)
 
         pygame.display.flip()
         clock.tick(30)

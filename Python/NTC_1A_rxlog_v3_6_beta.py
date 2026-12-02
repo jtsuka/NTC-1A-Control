@@ -54,7 +54,7 @@ MAX_TOTAL_BYTES = 500 * 1024 * 1024        # prune oldest rxlog_ files above 500
 MIN_FREE_BYTES = 200 * 1024 * 1024         # stop writing below this free space
 QUEUE_MAX = 20000
 FLUSH_INTERVAL_SEC = 2.0
-FSYNC_INTERVAL_SEC = 30.0
+FSYNC_INTERVAL_SEC = 5.0     # was 30 s: a power cut loses at most ~5 s of log (v4.0, 2026-12-02)
 SUMMARY_INTERVAL_SEC = 60.0
 STATUS_POLL_SEC = 0.2
 
@@ -261,6 +261,18 @@ class RxLogger:
         self._csv.writerow((datetime.datetime.now().isoformat(timespec="milliseconds"),
                             f"{time.monotonic() - self._t0:.3f}", "START", "", "", "", "", meta.strip()))
         self._file.flush()
+        # v4.0: make the new file (and its directory entry) durable right away, so a power cut
+        # in the first seconds cannot leave a missing or empty log.
+        try:
+            os.fsync(self._file.fileno())
+            if hasattr(os, "O_DIRECTORY"):
+                dfd = os.open(str(self.log_dir), os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+        except Exception:
+            pass
 
     def _close_file(self):
         f, self._file, self._csv = self._file, None, None
