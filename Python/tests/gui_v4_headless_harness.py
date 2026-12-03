@@ -1,7 +1,7 @@
 """Headless harness for ntc_pygame_ui.py (v4.0): scripted touch events, SDL dummy video, fake serial write and
 fake systemctl. Used by test_ntc_gui_v4_headless_20261202.py; can also be run by hand to get screenshots:
   python3 gui_v4_headless_harness.py <path/to/ntc_pygame_ui.py> <scenario> <outdir> [extra gui args, e.g. --maint]
-Scenarios: user_main mode_switch maint_start poweroff poweroff_refused prev_unclean"""
+Scenarios: user_main mode_switch maint_start poweroff poweroff_refused prev_unclean manual_shots"""
 import os, sys, json, time, types, subprocess, pathlib, shutil
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 if not os.environ.get("NTC_TEST_UNSET_AUDIO"):
@@ -125,8 +125,31 @@ def S_poweroff_refused():
 def S_prev_unclean():
     yield []; yield []; snap("log", logtext())
 
+def S_manual_shots():
+    """マニュアル用の画面を一括で保存する(実機の GUI コードそのものを描いた画像。カメラ写真ではない)。"""
+    comm.ser = FakeSer(); keep_rx(); yield []; keep_rx(); yield []
+    shot("ms01_user_wait_or_ok")
+    yield click(*USER["k5"]); yield click(*USER["k0"]); yield []; shot("ms02_user_typed")
+    yield click(*USER["send"]); yield []; keep_rx(); yield []; shot("ms03_user_after_send")
+    yield click(*USER["reset"]); yield []; shot("ms04_user_reset_confirm"); yield click(*DLG["cancel"]); yield []
+    yield click(*USER["adj"]); yield []; shot("ms05_user_adj_confirm"); yield click(*DLG["cancel"]); yield []
+    comm._telemetry = {"wind_length": 118520, "actual_tension": 512, "last_rx_time": time.monotonic() - 3600}
+    yield []; yield []; shot("ms06_user_rx_lost")
+    keep_rx(); g["clock_state"]["sync"] = False; yield []; shot("ms07_user_time_unsynced")
+    g["clock_state"]["sync"] = True
+    yield click(*USER["menu"]); yield []; shot("ms08_menu_user")
+    yield click(*MENU["reboot"]); yield []; shot("ms09_reboot_confirm"); yield click(*DLG["cancel"]); yield []
+    yield click(*MENU["poweroff"]); yield []; shot("ms10_poweroff_confirm"); yield click(*DLG["cancel"]); yield []
+    yield click(*MENU["mode"]); yield []; shot("ms11_maint_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); yield []
+    shot("ms12_maint_main")
+    yield click(*MAINT["send1"]); yield []; keep_rx(); yield []; shot("ms13_maint_after_send")
+    yield click(*MAINT["reset1"]); yield []; shot("ms14_maint_reset_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); yield []
+    shot("ms15_maint_after_reset")
+    yield click(*MAINT["menu"]); yield []; shot("ms16_menu_maint")
+    yield click(*MENU["wifi"]); yield []; yield []; shot("ms17_menu_maint_wifi")
+
 SC = {"user_main": S_user_main, "mode_switch": S_mode_switch, "maint_start": S_maint_start, "poweroff": S_poweroff,
-      "poweroff_refused": S_poweroff_refused, "prev_unclean": S_prev_unclean}
+      "poweroff_refused": S_poweroff_refused, "prev_unclean": S_prev_unclean, "manual_shots": S_manual_shots}
 gen = SC[SCEN]()
 def fake_get():
     try:

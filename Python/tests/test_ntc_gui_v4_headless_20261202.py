@@ -55,6 +55,15 @@ class GuiV4(unittest.TestCase):
         self.assertEqual(f["reset_writes_after_ok"], 1)
         self.assertTrue(f["tx_adj"]["ok"])
 
+    def test_manual_shots_scenario_saves_all_screens(self):
+        out = pathlib.Path(tempfile.mkdtemp(prefix="ntcms_"))
+        env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy", NTC_SCREEN_SIZE="800x480")
+        r = subprocess.run([sys.executable, str(HARNESS), str(GUI), "manual_shots", str(out)],
+                           capture_output=True, text=True, timeout=120, env=env, cwd=str(GUI.parent))
+        f = json.loads((out / "facts.json").read_text(encoding="utf-8"))
+        self.assertEqual(f["errors"], [], r.stderr)
+        self.assertEqual(len(list(out.glob("ms*.png"))), 17)
+
     def test_user_mode_shows_last_action(self):
         # E11: the user sees what was sent last and whether it went out
         r, f = run("user_main")
