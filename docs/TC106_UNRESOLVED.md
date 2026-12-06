@@ -158,13 +158,31 @@ Open points: the tag naming scheme; what to do with the existing version-named f
   GUI v4.0.2 で、画面下に「最後の操作」の 1 行を追加した(例 `SEND 10:41:07 送信しました`、失敗は赤で「送信できませんでした。保守担当へ」)。
   ヘッドレスのテストは PASS。実機で見え方・押しやすさは UNRESOLVED(実機の写真待ち)。
   「送信しました」は Pi が送り出したという意味で、TC106 の受領ではない(§5、保守モードの「送出OK」と同じ)。
-- E12. CH2 の通信(GUI v4.1.0、段階2、2026-12-06)。2 本目の USB-TTL(FTDI = 口 1.1)を CH1、Prolific(口 1.2)を CH2 に変更した(2026-12-06 の指示。FTDI が ESP32 につながっているため)
-  。ttyUSB の番号は入れ替わりうるので、起動時に by-path から解決する。ヘッドレスのテスト(疑似ポート)は PASS。
-  UNRESOLVED(実機で確認する): (1) FTDI で CH2 の受信が OK になるか。(2) CH2 の送り方 = CH2 の値を「CH1 の欄」に入れて 2 本目のポートへ送る、
-  は HYPOTHESIS(2 台目の ESP32 の仕様と Nano エミュレータで確認)。(3) CH1/CH2 の口(1.2 / 1.1)がどのアダプタか、抜き差しで確認していない。
-  ログの CH2 の行は detail が `ch=2 ` で始まる。
+- E12. CH2 の通信(GUI v4.1.0-beta、2026-12-06)。**BETA。Pi 側の実装は済み、2 系統の実機統合は未検証。**
+  CONFIRMED(コード): CH1 は従来の通信モジュール、CH2 は ChannelLink。割り当ての既定は CH1 = USB の口 1.1(FTDI)、CH2 = 口 1.2(Prolific)。
+  ttyUSB の番号は入れ替わりうるので、起動時に by-path から解決する。CH2 の行は、ログの detail が `ch=2 ` で始まる。
+  CH2 の送信は、CH2 の値を送信フレームの「CH1 の欄」に入れる(`value_slot` 引数は保持されるだけで、いまは使われない)。
+  疑似ポートのテストは PASS(新規 9 件、Pi 側の全体は 29 件)。ただし、2 本の受信スレッドを同時に動かしたテストではない。
+  UNRESOLVED(実機): (1) FTDI = 口 1.1 / Prolific = 口 1.2 の対応の生ログ(`ls -l /dev/serial/by-path/`、`udevadm info` など)をリポジトリに保存していない。
+  (2) 2 本の経路での同時受信・同時送信。 (3) CH2 の送り方(値を CH1 の欄へ)を、2 台目の ESP32 が受け取るか = HYPOTHESIS。既存 ESP32 の原典コードとの照合は未完了。
+  (4) 利用者・保守マニュアルの記述と実機動作の最終照合(マニュアルの画面図は、擬似データで作った画面)。
+  開発管理: 2 台目の ESP32 の製作と実機統合の試験は、開発費 108,000 円をいただいてから行う。それまで、この項目は閉じない。
+- E13. CH2 対応のクロスレビューで見つかった、Pi 側の残る点(2026-12-06。コードは凍結中。再開時に直す)。
+  CONFIRMED(コードで確認):
+  (R02) `LINK n/2` は、開いているシリアルポートの数。TC106 との通信成立ではない(通信は各 CH の RX 表示で見る)。
+  (R03) 送信の対象は、CH1 が常に入り、CH2 はポートが開いているときだけ入る(`connected_channels`)。
+  (R04) `--port2` のヘルプ文が「USB の口 1.1」のまま(正しくは 1.2)。
+  (R05) CH1 の by-path(口 1.1)にデバイスがないと、従来の USB 自動検出に移り、Prolific(CH2 用)を CH1 として取りうる。このとき CH2 は「same as CH1」で無効になる。同じポートの二重使用は防げるが、チャンネルの取り違えは防げない。
+  (R06) 保守メニューの `change_port2()` は `CH2_ALLOWED` を見ない。`--no-ch2` で起動しても、保守メニューから CH2 を開ける。
+  (R07) `ChannelLink` の `value_slot` は使われない(CH1 の欄に固定)。
+  (R11) テスト `test_split_frame_and_noise` は、名前にノイズとあるが、ノイズは入れていない(分割だけ)。
+  DERIVED / HYPOTHESIS:
+  (R01) 初回のフレームが来ないと、WAIT が続く(DERIVED)。 (R08) CH2 を切り離しても、STATUS 行には「未接続」への遷移が出ない(DERIVED)。
+  (R09) 両 CH への送信で、片側だけ成功することがありうる(DERIVED)。 (R10) スレッドの停止待ちは最大 0.3 秒で、残った旧スレッドとの競合は未確認(HYPOTHESIS)。
+  再開時の追加テスト(優先): CH1 のアダプタを抜いて起動、`--no-ch2` 後の保守メニュー、CH2 の送信バイト列を固定の期待値と比較、片側成功・片側失敗の表示、2 本の受信スレッドの同時受信。
 - Wi-Fi: -69〜-74 dBm、「tx failed」あり(ベンチ)。D8 の観察に追加。
 
 ## Closure format
 
 When closing an item, record the evidence and conclusion in `TC106_DECISIONS.md`, then update `TC106_BASELINE.md` and this file in the same change set when practical.
+

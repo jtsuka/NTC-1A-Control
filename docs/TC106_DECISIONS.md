@@ -229,3 +229,11 @@ Pi の `start_ntc_gui.sh` は `APP="ntc_pygame_ui.py"`。残る未確定: ESP32 
 
 事実(実機、CONFIRMED): getty@tty1 の override で ntc を自動ログイン → `~/.bash_profile` が「SSH でなく tty1 のとき」だけ `start_ntc_gui.sh` を実行 → GUI。
 autostart / systemd の GUI ユニットは無い。コピーは `Pi/` 以下。残る未確定: GUI 終了時に getty が再ログインして再起動する挙動の実機確認(導出のみ)。
+
+## 2026-12-06 — GUI v4.1.0 BETA(CH2 対応)のコード凍結と、クロスレビューの合意
+
+決定: Pi 側の CH2 通信(PR #16、`7ee9a70`)を BETA として保全し、コードは凍結する。R01〜R11 の修正は、開発の再開時に行う。2 台目の ESP32 の製作と、実機統合の試験は、開発費 108,000 円の受領後に実施する(開発者の管理方針)。
+旧解釈: Pi 側の CH2 対応は、擬似ポートのテスト PASS で、ほぼ完成。
+新しい証拠: ChatGPT のクロスレビューと、Claude のコードでの再確認で、R02〜R07・R11 が CONFIRMED(コード)。E12 に、割り当て変更前の記述が残っていた。
+訂正後の結論: GUI v4.1.0 BETA ― CH2 通信基盤実装済み・2 系統の実機統合は未検証。完成版や、現場運用の承認とは扱わない。詳細は `docs/TC106_CROSS_REVIEW_AGREEMENT_20261206.md`、残る点は `TC106_UNRESOLVED.md` の E12 / E13。
+残る未確定: 実機の生ログの保存、原典 C・ASM・回路図・ESP32 コードとの再照合、CH2 の実機送受信(HYPOTHESIS)、マニュアルの逐条照合。
