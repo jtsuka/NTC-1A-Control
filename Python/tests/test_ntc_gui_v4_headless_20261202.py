@@ -62,7 +62,7 @@ class GuiV4(unittest.TestCase):
                            capture_output=True, text=True, timeout=120, env=env, cwd=str(GUI.parent))
         f = json.loads((out / "facts.json").read_text(encoding="utf-8"))
         self.assertEqual(f["errors"], [], r.stderr)
-        self.assertEqual(len(list(out.glob("ms*.png"))), 17)
+        self.assertEqual(len(list(out.glob("ms*.png"))), 27)
 
     def test_user_mode_shows_last_action(self):
         # E11: the user sees what was sent last and whether it went out

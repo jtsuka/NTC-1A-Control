@@ -1,7 +1,7 @@
 """Headless harness for ntc_pygame_ui.py (v4.0): scripted touch events, SDL dummy video, fake serial write and
 fake systemctl. Used by test_ntc_gui_v4_headless_20261202.py; can also be run by hand to get screenshots:
   python3 gui_v4_headless_harness.py <path/to/ntc_pygame_ui.py> <scenario> <outdir> [extra gui args, e.g. --maint]
-Scenarios: user_main mode_switch maint_start poweroff poweroff_refused prev_unclean manual_shots"""
+Scenarios: user_main mode_switch maint_start poweroff poweroff_refused prev_unclean manual_shots ch2_user ch2_maint ch2_none"""
 import os, sys, json, time, types, subprocess, pathlib, shutil
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 if not os.environ.get("NTC_TEST_UNSET_AUDIO"):
@@ -16,6 +16,14 @@ import NTC_1A_serial_comm_v3_6_beta as comm
 facts = {"writes": [], "cmds": [], "csv_at_power_cmd": None, "errors": []}
 comm._write_bytes = lambda tx, tag="TX": (facts["writes"].append(list(tx)) or True)
 class FakeSer: is_open = True
+class FakeSer2:
+    """CH2 の USB-TTL の代わり(書き込みを覚える)。"""
+    is_open = True; port = "/dev/ttyUSB1"
+    def __init__(self): self.out = []
+    def write(self, b): self.out.append(list(b)); return len(b)
+    def flush(self): pass
+    def close(self): self.is_open = False
+FRAME_OK = bytes([0x17, 0x05, 0x01, 0x07, 0x03, 0x7F])      # WIND 10523 / TENSION 37
 LOGDIR = OUT / "logs"
 SYS_RC = int(os.environ.get("FAKE_SYSTEMCTL_RC", "0"))
 _real_run = subprocess.run
@@ -46,8 +54,18 @@ MENU = dict(back=(716, 28), mode=(133, 86), wifi=(133, 138), wsetup=(133, 190), 
             run=(309, 138), stop=(395, 138), mark=(481, 138), safe_on=(331, 190), port=(395, 84), test=(395, 242))
 DLG = dict(cancel=(278, 298), yes=(518, 298))
 
-def keep_rx():
-    comm._telemetry = {"wind_length": 118520, "actual_tension": 512, "last_rx_time": time.monotonic()}
+def keep_rx(wl=118520, adc=512):
+    comm._telemetry = {"wind_length": wl, "actual_tension": adc, "last_rx_time": time.monotonic()}
+
+def keep_rx2(wl=20310, adc=240):
+    g["ch2_link"]._telemetry = {"wind_length": wl, "actual_tension": adc, "last_rx_time": time.monotonic()}
+
+def _clean_log():
+    g["log_lines"].clear()
+    g["port_dropdown"].options = ["/dev/ttyUSB1"]                       # 実機の表示に合わせる(撮影用): CH1 = FTDI
+    g["port_dropdown"].active_option = 0
+    g["port2_dropdown"].options = ["(none)", "/dev/ttyUSB0", "/dev/ttyUSB1"]   # CH2 = Prolific
+    g["port2_dropdown"].active_option = 1
 
 def logtext():
     files = sorted(LOGDIR.glob("rxlog_*.csv"))
@@ -126,29 +144,101 @@ def S_prev_unclean():
     yield []; yield []; snap("log", logtext())
 
 def S_manual_shots():
-    """マニュアル用の画面を一括で保存する(実機の GUI コードそのものを描いた画像。カメラ写真ではない)。"""
-    comm.ser = FakeSer(); keep_rx(); yield []; keep_rx(); yield []
-    shot("ms01_user_wait_or_ok")
-    yield click(*USER["k5"]); yield click(*USER["k0"]); yield []; shot("ms02_user_typed")
-    yield click(*USER["send"]); yield []; keep_rx(); yield []; shot("ms03_user_after_send")
-    yield click(*USER["reset"]); yield []; shot("ms04_user_reset_confirm"); yield click(*DLG["cancel"]); yield []
-    yield click(*USER["adj"]); yield []; shot("ms05_user_adj_confirm"); yield click(*DLG["cancel"]); yield []
-    comm._telemetry = {"wind_length": 118520, "actual_tension": 512, "last_rx_time": time.monotonic() - 3600}
-    yield []; yield []; shot("ms06_user_rx_lost")
-    keep_rx(); g["clock_state"]["sync"] = False; yield []; shot("ms07_user_time_unsynced")
+    """マニュアル用の画面を一括で保存する(実機の GUI コードそのものを描いた画像。カメラ写真ではない)。
+    v4.1.0: CH2 がつながった状態(CH2 = 疑似ポート)で撮る。CH2 が未接続の画面は ms01b / ms01c。"""
+    comm.TELEMETRY_LOST_TIMEOUT_SEC = 600.0            # 遅い Pi でも、撮影の途中で LOST にならないように
+    comm.ser = FakeSer(); comm._telemetry = {}
+    l2 = g["ch2_link"]
+    yield []; yield []; _clean_log(); shot("ms01b_user_ch2_nolink")                 # CH2 は未接続、CH1 は WAIT
+    l2.ser = FakeSer2(); l2.port = "/dev/ttyUSB0"; l2._telemetry = {"wind_length": None, "actual_tension": None, "last_rx_time": None}
+    g["port2_dropdown"].select("/dev/ttyUSB0")
+    yield []; yield []; _clean_log(); shot("ms00_user_wait")
+    keep_rx(); keep_rx2(); yield []; keep_rx(); keep_rx2(); yield []
+    _clean_log(); shot("ms01_user_ok")
+    yield click(*USER["k5"]); yield click(*USER["k0"]); yield []
+    yield click(*USER["enter"]); yield click(*USER["enter"]); yield click(*USER["k2"]); yield click(*USER["k5"]); yield []
+    yield click(*USER["enter"]); yield click(*USER["enter"]); yield []; _clean_log(); shot("ms02_user_typed")
+    yield click(*USER["send"]); yield []; keep_rx(); keep_rx2(); yield []; _clean_log(); shot("ms03_user_after_send")
+    yield click(*USER["reset"]); yield []; _clean_log(); shot("ms04_user_reset_confirm"); yield click(*DLG["cancel"]); yield []
+    yield click(*USER["adj"]); yield []; _clean_log(); shot("ms05_user_adj_confirm"); yield click(*DLG["cancel"]); yield []
+    keep_rx(); comm._telemetry["last_rx_time"] = time.monotonic() - 3600; keep_rx2()
+    yield []; yield []; _clean_log(); shot("ms06b_user_ch1_lost")                    # CH1 だけ LOST
+    keep_rx(); l2._telemetry["last_rx_time"] = time.monotonic() - 3600
+    yield []; yield []; _clean_log(); shot("ms06c_user_ch2_lost")                    # CH2 だけ LOST
+    comm._telemetry["last_rx_time"] = time.monotonic() - 3600
+    yield []; yield []; _clean_log(); shot("ms06_user_rx_lost")                      # 両方 LOST
+    keep_rx(); keep_rx2(); g["clock_state"]["sync"] = False; yield []; _clean_log(); shot("ms07_user_time_unsynced")
     g["clock_state"]["sync"] = True
-    yield click(*USER["menu"]); yield []; shot("ms08_menu_user")
-    yield click(*MENU["reboot"]); yield []; shot("ms09_reboot_confirm"); yield click(*DLG["cancel"]); yield []
-    yield click(*MENU["poweroff"]); yield []; shot("ms10_poweroff_confirm"); yield click(*DLG["cancel"]); yield []
-    yield click(*MENU["mode"]); yield []; shot("ms11_maint_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); yield []
-    shot("ms12_maint_main")
-    yield click(*MAINT["send1"]); yield []; keep_rx(); yield []; shot("ms13_maint_after_send")
-    yield click(*MAINT["reset1"]); yield []; shot("ms14_maint_reset_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); yield []
-    shot("ms15_maint_after_reset")
-    yield click(*MAINT["menu"]); yield []; shot("ms16_menu_maint")
-    yield click(*MENU["wifi"]); yield []; yield []; shot("ms17_menu_maint_wifi")
+    yield click(*USER["menu"]); yield []; _clean_log(); shot("ms08_menu_user")
+    yield click(*MENU["reboot"]); yield []; _clean_log(); shot("ms09_reboot_confirm"); yield click(*DLG["cancel"]); yield []
+    yield click(*MENU["poweroff"]); yield []; _clean_log(); shot("ms10_poweroff_confirm"); yield click(*DLG["cancel"]); yield []
+    yield click(*MENU["mode"]); yield []; _clean_log(); shot("ms11_maint_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); keep_rx2(); yield []
+    _clean_log(); shot("ms12_maint_main")
+    for tag, wl, adc in (("ms12a_maint_adc91", 0, 91), ("ms12b_maint_adc162", 0, 162), ("ms12c_maint_adc1023", 12, 1023)):
+        keep_rx(wl, adc); keep_rx2(wl, adc); yield []; keep_rx(wl, adc); keep_rx2(wl, adc); yield []; _clean_log(); shot(tag)
+    keep_rx(); keep_rx2(); yield []
+    yield click(*MAINT["send1"]); yield []; keep_rx(); keep_rx2(); yield []; _clean_log(); shot("ms13_maint_after_send")
+    yield click(*MAINT["send2"]); yield []; keep_rx(); keep_rx2(); yield []; _clean_log(); shot("ms13b_maint_after_send_ch2")
+    yield click(*MAINT["reset1"]); yield []; _clean_log(); shot("ms14_maint_reset_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); keep_rx2(); yield []
+    _clean_log(); shot("ms15_maint_after_reset")
+    yield click(*MAINT["menu"]); yield []; _clean_log(); shot("ms16_menu_maint")
+    yield click(268 + 125, 296); yield []; _clean_log(); yield []; shot("ms16b_menu_ch2_port_open")
+    yield click(268 + 125, 296); yield []; g["port_dropdown"].expanded = False; g["port2_dropdown"].expanded = False
+    yield click(*MENU["wifi"]); yield []; yield []; _clean_log(); shot("ms17_menu_maint_wifi")
+    yield click(*MENU["back"]); yield []; yield click(*USER["menu"]); yield []
+    yield click(*MENU["wsetup"]); yield []; yield []; yield []; _clean_log(); shot("ms18_wifi_setup")
 
-SC = {"user_main": S_user_main, "mode_switch": S_mode_switch, "maint_start": S_maint_start, "poweroff": S_poweroff,
+def ch2_up():
+    """CH2 のポートが開いた状態にして、受信を 1 フレーム入れる。"""
+    l = g["ch2_link"]; l.ser = FakeSer2(); l.port = "/dev/ttyUSB1"; l.feed(FRAME_OK)
+    return l
+
+def S_ch2_user():
+    comm.ser = FakeSer(); keep_rx(); yield []
+    snap("link_before", g["link_count"]()); snap("ch2_on_before", g["ch2_on"]()); shot("ch2u_01_unused")
+    l = ch2_up(); keep_rx(); yield []; keep_rx(); yield []
+    snap("link_after", g["link_count"]()); snap("ch2_on_after", g["ch2_on"]()); snap("ch2_status", l.get_telemetry()["rx_status"])
+    snap("ch2_tel", {k: v for k, v in l.get_telemetry().items() if k != "last_rx_time"})
+    shot("ch2u_02_ok")
+    yield click(*USER["k2"]); yield click(*USER["k0"]); yield []                 # SET TENSION = 20 (CH1)
+    yield click(*USER["enter"]); yield click(*USER["enter"])                      # -> CH2 tens
+    yield click(*USER["k5"]); yield click(*USER["k0"]); yield []
+    snap("vals", dict(g["ch_vals"])); shot("ch2u_03_typed")
+    n0 = len(facts["writes"]); l.ser.out.clear()
+    yield click(*USER["send"]); yield []
+    snap("ch1_send_writes", len(facts["writes"]) - n0); snap("ch2_send_writes", len(l.ser.out))
+    yield click(*USER["adj"]); yield click(*DLG["yes"]); yield []
+    snap("ch2_after_adj_writes", len(l.ser.out))
+    l._telemetry["last_rx_time"] = time.monotonic() - 3600; yield []; yield []; keep_rx(); shot("ch2u_04_lost")
+    snap("ch2_status_lost", l.get_telemetry()["rx_status"])
+    snap("log", logtext())
+
+def S_ch2_maint():
+    comm.ser = FakeSer(); keep_rx(); yield []
+    l = ch2_up(); keep_rx(); yield []; keep_rx(); yield []
+    shot("ch2m_01_main")
+    yield click(*MAINT["enter"]); yield click(*MAINT["enter"]); yield click(*MAINT["k7"]); yield []
+    n0 = len(facts["writes"]); l.ser.out.clear()
+    yield click(*MAINT["send2"]); yield []
+    snap("send2_ch1_writes", len(facts["writes"]) - n0); snap("send2_ch2_writes", len(l.ser.out)); snap("tx2", g["last_tx"][2])
+    yield click(*MAINT["reset2"]); yield click(*DLG["yes"]); yield []
+    snap("reset2_ch2_writes", len(l.ser.out)); snap("reset2_ch1_writes", len(facts["writes"]) - n0)
+    yield click(*MAINT["menu"]); yield []; shot("ch2m_02_menu")
+    yield click(268 + 125, 296); yield []; shot("ch2m_03_ch2_dropdown_open")
+    snap("dd2_expanded", g["port2_dropdown"].expanded); snap("dd2_options", list(g["port2_dropdown"].options))
+    yield click(268 + 125, 296 + 40); yield []                                    # first entry = (none)
+    snap("ch2_open_after_none", g["ch2_on"]()); shot("ch2m_04_after_none")
+    yield click(*MENU["back"]); yield []; keep_rx(); yield []; shot("ch2m_05_main_disconnected")
+    snap("send2_disabled", g["ch2_on"]() is False)
+    snap("log", logtext())
+
+def S_ch2_none():
+    comm.ser = FakeSer(); keep_rx(); yield []; keep_rx(); yield []
+    snap("ch2_on", g["ch2_on"]()); snap("link", g["link_count"]()); snap("allowed", g["CH2_ALLOWED"]); shot("ch2n_01")
+    n0 = len(facts["writes"])
+    yield click(*USER["send"]); yield []; snap("writes", len(facts["writes"]) - n0)
+
+SC = {"ch2_user": S_ch2_user, "ch2_maint": S_ch2_maint, "ch2_none": S_ch2_none, "user_main": S_user_main, "mode_switch": S_mode_switch, "maint_start": S_maint_start, "poweroff": S_poweroff,
       "poweroff_refused": S_poweroff_refused, "prev_unclean": S_prev_unclean, "manual_shots": S_manual_shots}
 gen = SC[SCEN]()
 def fake_get():
@@ -159,7 +249,11 @@ def fake_get():
     except Exception as e:           # a scenario error must not hang the GUI
         import traceback; facts["errors"].append(traceback.format_exc()); raise SystemExit
 pygame.event.get = fake_get
-sys.argv = [GUI, "--log-dir", str(LOGDIR)] + EXTRA
+# テストは本物のシリアルポートを開かない(Pi では by-path の実機アダプタが見えるため)。存在しないポートを既定にする。
+_pre = []
+if "--port" not in EXTRA: _pre += ["--port", "/dev/ntc-test-none"]
+if "--port2" not in EXTRA and "--no-ch2" not in EXTRA: _pre += ["--port2", "/dev/ntc-test-none2"]
+sys.argv = [GUI, "--log-dir", str(LOGDIR)] + _pre + EXTRA
 try:
     exec(compile(open(GUI, encoding="utf-8").read(), GUI, "exec"), g)
 except SystemExit:
