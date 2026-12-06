@@ -3,9 +3,9 @@
 # ntc_pygame_ui.py  (single file name from v3.9.3; versions are Git tags, see below)
 # NTC-1A メインコントローラ GUI(v4.0 から 2ch 画面。v4.1 から CH2 の通信も動く)。
 #
-# v4.1.0 BETA (2026-12-06): 段階2。CH2 に 2 本目の USB-TTL(Pi の USB の口 1.1 = ttyUSB1)をつなぎ、CH2 の状態を出す。
+# v4.1.0 BETA (2026-12-06): 段階2。CH2 に 2 本目の USB-TTL をつなぎ、CH2 の状態を出す。
 # - 通信は CH ごとに 1 つの部品(NTC_1A_channel_link.ChannelLink)。CH1 は従来の通信モジュールのまま(変更なし)。
-# - 起動時のポート: CH1 は --port、なければ USB の口 1.2(by-path)、なければ従来の自動検出。CH2 は --port2、なければ USB の口 1.1(by-path)。
+# - 起動時のポート: CH1 は --port、なければ USB の口 1.1(by-path、FTDI)、なければ従来の自動検出。CH2 は --port2、なければ USB の口 1.2(by-path、Prolific)。
 #   by-path は「Pi のどの USB の口か」で決まる名前。ttyUSB0/1 は起動のたびに入れ替わりうるので、起動時に by-path から解決する。
 #   CH2 を使わないときは --no-ch2。
 # - 状態帯: CH2 RX が OK / WAIT / LOST を出す(つながっていないときは 未接続 / 未使用)。LINK はつながっている数。
@@ -241,9 +241,10 @@ def order_ports(devices, startup=None):
 
 
 BYPATH_DIR = "/dev/serial/by-path"
-# この Pi(Zero 2 W、ベンチ)の USB の口。2026-12-06 に ssh で確認: 1.2 = Prolific(従来の ttyUSB0 = CH1)、1.1 = FTDI(ttyUSB1 = CH2)。
-CH1_BYPATH = "platform-3f980000.usb-usb-0:1.2:1.0-port0"
-CH2_BYPATH = "platform-3f980000.usb-usb-0:1.1:1.0-port0"
+# この Pi(Zero 2 W、ベンチ)の USB の口。2026-12-06 に ssh で確認: 1.1 = FTDI(ttyUSB1)、1.2 = Prolific(ttyUSB0)。
+# 同日の指示で、FTDI を CH1、Prolific を CH2 にした(FTDI が ESP32 につながっているため)。
+CH1_BYPATH = "platform-3f980000.usb-usb-0:1.1:1.0-port0"
+CH2_BYPATH = "platform-3f980000.usb-usb-0:1.2:1.0-port0"
 
 
 def resolve_bypath(name):
@@ -310,7 +311,7 @@ MAINT_AT_START = args.maint
 if args.port:
     STARTUP_PORT, STARTUP_PORT_SRC = args.port, "--port"
 elif resolve_bypath(CH1_BYPATH):
-    STARTUP_PORT, STARTUP_PORT_SRC = resolve_bypath(CH1_BYPATH), "by-path 1.2"
+    STARTUP_PORT, STARTUP_PORT_SRC = resolve_bypath(CH1_BYPATH), "by-path CH1"
 else:
     _usb = detect_usb_tty()
     if _usb:
@@ -325,7 +326,7 @@ if CH2_ALLOWED:
     if args.port2:
         STARTUP_PORT2, STARTUP_PORT2_SRC = args.port2, "--port2"
     elif resolve_bypath(CH2_BYPATH):
-        STARTUP_PORT2, STARTUP_PORT2_SRC = resolve_bypath(CH2_BYPATH), "by-path 1.1"
+        STARTUP_PORT2, STARTUP_PORT2_SRC = resolve_bypath(CH2_BYPATH), "by-path CH2"
     if STARTUP_PORT2 and os.path.realpath(STARTUP_PORT2) == os.path.realpath(STARTUP_PORT):
         STARTUP_PORT2, STARTUP_PORT2_SRC = None, "same as CH1"
 

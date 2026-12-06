@@ -158,8 +158,8 @@ Open points: the tag naming scheme; what to do with the existing version-named f
   GUI v4.0.2 で、画面下に「最後の操作」の 1 行を追加した(例 `SEND 10:41:07 送信しました`、失敗は赤で「送信できませんでした。保守担当へ」)。
   ヘッドレスのテストは PASS。実機で見え方・押しやすさは UNRESOLVED(実機の写真待ち)。
   「送信しました」は Pi が送り出したという意味で、TC106 の受領ではない(§5、保守モードの「送出OK」と同じ)。
-- E12. CH2 の通信(GUI v4.1.0、段階2、2026-12-06)。2 本目の USB-TTL(FTDI、by-path の USB の口 1.1 = ttyUSB1)を CH2 に固定した
-  (CH1 は口 1.2 = Prolific)。ttyUSB の番号は入れ替わりうるので、起動時に by-path から解決する。ヘッドレスのテスト(疑似ポート)は PASS。
+- E12. CH2 の通信(GUI v4.1.0、段階2、2026-12-06)。2 本目の USB-TTL(FTDI = 口 1.1)を CH1、Prolific(口 1.2)を CH2 に変更した(2026-12-06 の指示。FTDI が ESP32 につながっているため)
+  。ttyUSB の番号は入れ替わりうるので、起動時に by-path から解決する。ヘッドレスのテスト(疑似ポート)は PASS。
   UNRESOLVED(実機で確認する): (1) FTDI で CH2 の受信が OK になるか。(2) CH2 の送り方 = CH2 の値を「CH1 の欄」に入れて 2 本目のポートへ送る、
   は HYPOTHESIS(2 台目の ESP32 の仕様と Nano エミュレータで確認)。(3) CH1/CH2 の口(1.2 / 1.1)がどのアダプタか、抜き差しで確認していない。
   ログの CH2 の行は detail が `ch=2 ` で始まる。
