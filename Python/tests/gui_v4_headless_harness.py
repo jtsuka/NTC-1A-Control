@@ -217,7 +217,11 @@ def fake_get():
     except Exception as e:           # a scenario error must not hang the GUI
         import traceback; facts["errors"].append(traceback.format_exc()); raise SystemExit
 pygame.event.get = fake_get
-sys.argv = [GUI, "--log-dir", str(LOGDIR)] + EXTRA
+# テストは本物のシリアルポートを開かない(Pi では by-path の実機アダプタが見えるため)。存在しないポートを既定にする。
+_pre = []
+if "--port" not in EXTRA: _pre += ["--port", "/dev/ntc-test-none"]
+if "--port2" not in EXTRA and "--no-ch2" not in EXTRA: _pre += ["--port2", "/dev/ntc-test-none2"]
+sys.argv = [GUI, "--log-dir", str(LOGDIR)] + _pre + EXTRA
 try:
     exec(compile(open(GUI, encoding="utf-8").read(), GUI, "exec"), g)
 except SystemExit:
