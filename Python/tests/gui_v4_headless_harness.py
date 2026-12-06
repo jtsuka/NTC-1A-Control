@@ -54,8 +54,18 @@ MENU = dict(back=(716, 28), mode=(133, 86), wifi=(133, 138), wsetup=(133, 190), 
             run=(309, 138), stop=(395, 138), mark=(481, 138), safe_on=(331, 190), port=(395, 84), test=(395, 242))
 DLG = dict(cancel=(278, 298), yes=(518, 298))
 
-def keep_rx():
-    comm._telemetry = {"wind_length": 118520, "actual_tension": 512, "last_rx_time": time.monotonic()}
+def keep_rx(wl=118520, adc=512):
+    comm._telemetry = {"wind_length": wl, "actual_tension": adc, "last_rx_time": time.monotonic()}
+
+def keep_rx2(wl=20310, adc=240):
+    g["ch2_link"]._telemetry = {"wind_length": wl, "actual_tension": adc, "last_rx_time": time.monotonic()}
+
+def _clean_log():
+    g["log_lines"].clear()
+    g["port_dropdown"].options = ["/dev/ttyUSB1"]                       # 実機の表示に合わせる(撮影用): CH1 = FTDI
+    g["port_dropdown"].active_option = 0
+    g["port2_dropdown"].options = ["(none)", "/dev/ttyUSB0", "/dev/ttyUSB1"]   # CH2 = Prolific
+    g["port2_dropdown"].active_option = 1
 
 def logtext():
     files = sorted(LOGDIR.glob("rxlog_*.csv"))
@@ -134,27 +144,49 @@ def S_prev_unclean():
     yield []; yield []; snap("log", logtext())
 
 def S_manual_shots():
-    """マニュアル用の画面を一括で保存する(実機の GUI コードそのものを描いた画像。カメラ写真ではない)。"""
-    comm.ser = FakeSer(); keep_rx(); yield []; keep_rx(); yield []
-    shot("ms01_user_wait_or_ok")
-    yield click(*USER["k5"]); yield click(*USER["k0"]); yield []; shot("ms02_user_typed")
-    yield click(*USER["send"]); yield []; keep_rx(); yield []; shot("ms03_user_after_send")
-    yield click(*USER["reset"]); yield []; shot("ms04_user_reset_confirm"); yield click(*DLG["cancel"]); yield []
-    yield click(*USER["adj"]); yield []; shot("ms05_user_adj_confirm"); yield click(*DLG["cancel"]); yield []
-    comm._telemetry = {"wind_length": 118520, "actual_tension": 512, "last_rx_time": time.monotonic() - 3600}
-    yield []; yield []; shot("ms06_user_rx_lost")
-    keep_rx(); g["clock_state"]["sync"] = False; yield []; shot("ms07_user_time_unsynced")
+    """マニュアル用の画面を一括で保存する(実機の GUI コードそのものを描いた画像。カメラ写真ではない)。
+    v4.1.0: CH2 がつながった状態(CH2 = 疑似ポート)で撮る。CH2 が未接続の画面は ms01b / ms01c。"""
+    comm.TELEMETRY_LOST_TIMEOUT_SEC = 600.0            # 遅い Pi でも、撮影の途中で LOST にならないように
+    comm.ser = FakeSer(); comm._telemetry = {}
+    l2 = g["ch2_link"]
+    yield []; yield []; _clean_log(); shot("ms01b_user_ch2_nolink")                 # CH2 は未接続、CH1 は WAIT
+    l2.ser = FakeSer2(); l2.port = "/dev/ttyUSB0"; l2._telemetry = {"wind_length": None, "actual_tension": None, "last_rx_time": None}
+    g["port2_dropdown"].select("/dev/ttyUSB0")
+    yield []; yield []; _clean_log(); shot("ms00_user_wait")
+    keep_rx(); keep_rx2(); yield []; keep_rx(); keep_rx2(); yield []
+    _clean_log(); shot("ms01_user_ok")
+    yield click(*USER["k5"]); yield click(*USER["k0"]); yield []
+    yield click(*USER["enter"]); yield click(*USER["enter"]); yield click(*USER["k2"]); yield click(*USER["k5"]); yield []
+    yield click(*USER["enter"]); yield click(*USER["enter"]); yield []; _clean_log(); shot("ms02_user_typed")
+    yield click(*USER["send"]); yield []; keep_rx(); keep_rx2(); yield []; _clean_log(); shot("ms03_user_after_send")
+    yield click(*USER["reset"]); yield []; _clean_log(); shot("ms04_user_reset_confirm"); yield click(*DLG["cancel"]); yield []
+    yield click(*USER["adj"]); yield []; _clean_log(); shot("ms05_user_adj_confirm"); yield click(*DLG["cancel"]); yield []
+    keep_rx(); comm._telemetry["last_rx_time"] = time.monotonic() - 3600; keep_rx2()
+    yield []; yield []; _clean_log(); shot("ms06b_user_ch1_lost")                    # CH1 だけ LOST
+    keep_rx(); l2._telemetry["last_rx_time"] = time.monotonic() - 3600
+    yield []; yield []; _clean_log(); shot("ms06c_user_ch2_lost")                    # CH2 だけ LOST
+    comm._telemetry["last_rx_time"] = time.monotonic() - 3600
+    yield []; yield []; _clean_log(); shot("ms06_user_rx_lost")                      # 両方 LOST
+    keep_rx(); keep_rx2(); g["clock_state"]["sync"] = False; yield []; _clean_log(); shot("ms07_user_time_unsynced")
     g["clock_state"]["sync"] = True
-    yield click(*USER["menu"]); yield []; shot("ms08_menu_user")
-    yield click(*MENU["reboot"]); yield []; shot("ms09_reboot_confirm"); yield click(*DLG["cancel"]); yield []
-    yield click(*MENU["poweroff"]); yield []; shot("ms10_poweroff_confirm"); yield click(*DLG["cancel"]); yield []
-    yield click(*MENU["mode"]); yield []; shot("ms11_maint_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); yield []
-    shot("ms12_maint_main")
-    yield click(*MAINT["send1"]); yield []; keep_rx(); yield []; shot("ms13_maint_after_send")
-    yield click(*MAINT["reset1"]); yield []; shot("ms14_maint_reset_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); yield []
-    shot("ms15_maint_after_reset")
-    yield click(*MAINT["menu"]); yield []; shot("ms16_menu_maint")
-    yield click(*MENU["wifi"]); yield []; yield []; shot("ms17_menu_maint_wifi")
+    yield click(*USER["menu"]); yield []; _clean_log(); shot("ms08_menu_user")
+    yield click(*MENU["reboot"]); yield []; _clean_log(); shot("ms09_reboot_confirm"); yield click(*DLG["cancel"]); yield []
+    yield click(*MENU["poweroff"]); yield []; _clean_log(); shot("ms10_poweroff_confirm"); yield click(*DLG["cancel"]); yield []
+    yield click(*MENU["mode"]); yield []; _clean_log(); shot("ms11_maint_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); keep_rx2(); yield []
+    _clean_log(); shot("ms12_maint_main")
+    for tag, wl, adc in (("ms12a_maint_adc91", 0, 91), ("ms12b_maint_adc162", 0, 162), ("ms12c_maint_adc1023", 12, 1023)):
+        keep_rx(wl, adc); keep_rx2(wl, adc); yield []; keep_rx(wl, adc); keep_rx2(wl, adc); yield []; _clean_log(); shot(tag)
+    keep_rx(); keep_rx2(); yield []
+    yield click(*MAINT["send1"]); yield []; keep_rx(); keep_rx2(); yield []; _clean_log(); shot("ms13_maint_after_send")
+    yield click(*MAINT["send2"]); yield []; keep_rx(); keep_rx2(); yield []; _clean_log(); shot("ms13b_maint_after_send_ch2")
+    yield click(*MAINT["reset1"]); yield []; _clean_log(); shot("ms14_maint_reset_confirm"); yield click(*DLG["yes"]); yield []; keep_rx(); keep_rx2(); yield []
+    _clean_log(); shot("ms15_maint_after_reset")
+    yield click(*MAINT["menu"]); yield []; _clean_log(); shot("ms16_menu_maint")
+    yield click(268 + 125, 296); yield []; _clean_log(); yield []; shot("ms16b_menu_ch2_port_open")
+    yield click(268 + 125, 296); yield []; g["port_dropdown"].expanded = False; g["port2_dropdown"].expanded = False
+    yield click(*MENU["wifi"]); yield []; yield []; _clean_log(); shot("ms17_menu_maint_wifi")
+    yield click(*MENU["back"]); yield []; yield click(*USER["menu"]); yield []
+    yield click(*MENU["wsetup"]); yield []; yield []; yield []; _clean_log(); shot("ms18_wifi_setup")
 
 def ch2_up():
     """CH2 のポートが開いた状態にして、受信を 1 フレーム入れる。"""
