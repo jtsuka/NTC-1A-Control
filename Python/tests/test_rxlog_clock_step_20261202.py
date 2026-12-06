@@ -62,7 +62,7 @@ class ClockStepTest(unittest.TestCase):
         _, rows = self.run_logger([])
         start = [r for r in rows if r["event"] == "START"][0]
         self.assertIn("time_sync=no", start["detail"])
-        self.assertIn("rxlog=v3.6.1-beta", start["detail"])
+        self.assertIn("rxlog=v3.6.2-beta", start["detail"])
 
     def test_forward_jump_is_noted(self):
         lg, rows = self.run_logger([101.2])

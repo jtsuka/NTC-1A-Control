@@ -1,7 +1,7 @@
 """Headless harness for ntc_pygame_ui.py (v4.0): scripted touch events, SDL dummy video, fake serial write and
 fake systemctl. Used by test_ntc_gui_v4_headless_20261202.py; can also be run by hand to get screenshots:
   python3 gui_v4_headless_harness.py <path/to/ntc_pygame_ui.py> <scenario> <outdir> [extra gui args, e.g. --maint]
-Scenarios: user_main mode_switch maint_start poweroff poweroff_refused prev_unclean manual_shots"""
+Scenarios: user_main mode_switch maint_start poweroff poweroff_refused prev_unclean manual_shots ch2_user ch2_maint ch2_none"""
 import os, sys, json, time, types, subprocess, pathlib, shutil
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 if not os.environ.get("NTC_TEST_UNSET_AUDIO"):
@@ -16,6 +16,14 @@ import NTC_1A_serial_comm_v3_6_beta as comm
 facts = {"writes": [], "cmds": [], "csv_at_power_cmd": None, "errors": []}
 comm._write_bytes = lambda tx, tag="TX": (facts["writes"].append(list(tx)) or True)
 class FakeSer: is_open = True
+class FakeSer2:
+    """CH2 の USB-TTL の代わり(書き込みを覚える)。"""
+    is_open = True; port = "/dev/ttyUSB1"
+    def __init__(self): self.out = []
+    def write(self, b): self.out.append(list(b)); return len(b)
+    def flush(self): pass
+    def close(self): self.is_open = False
+FRAME_OK = bytes([0x17, 0x05, 0x01, 0x07, 0x03, 0x7F])      # WIND 10523 / TENSION 37
 LOGDIR = OUT / "logs"
 SYS_RC = int(os.environ.get("FAKE_SYSTEMCTL_RC", "0"))
 _real_run = subprocess.run
@@ -148,7 +156,57 @@ def S_manual_shots():
     yield click(*MAINT["menu"]); yield []; shot("ms16_menu_maint")
     yield click(*MENU["wifi"]); yield []; yield []; shot("ms17_menu_maint_wifi")
 
-SC = {"user_main": S_user_main, "mode_switch": S_mode_switch, "maint_start": S_maint_start, "poweroff": S_poweroff,
+def ch2_up():
+    """CH2 のポートが開いた状態にして、受信を 1 フレーム入れる。"""
+    l = g["ch2_link"]; l.ser = FakeSer2(); l.port = "/dev/ttyUSB1"; l.feed(FRAME_OK)
+    return l
+
+def S_ch2_user():
+    comm.ser = FakeSer(); keep_rx(); yield []
+    snap("link_before", g["link_count"]()); snap("ch2_on_before", g["ch2_on"]()); shot("ch2u_01_unused")
+    l = ch2_up(); keep_rx(); yield []; keep_rx(); yield []
+    snap("link_after", g["link_count"]()); snap("ch2_on_after", g["ch2_on"]()); snap("ch2_status", l.get_telemetry()["rx_status"])
+    snap("ch2_tel", {k: v for k, v in l.get_telemetry().items() if k != "last_rx_time"})
+    shot("ch2u_02_ok")
+    yield click(*USER["k2"]); yield click(*USER["k0"]); yield []                 # SET TENSION = 20 (CH1)
+    yield click(*USER["enter"]); yield click(*USER["enter"])                      # -> CH2 tens
+    yield click(*USER["k5"]); yield click(*USER["k0"]); yield []
+    snap("vals", dict(g["ch_vals"])); shot("ch2u_03_typed")
+    n0 = len(facts["writes"]); l.ser.out.clear()
+    yield click(*USER["send"]); yield []
+    snap("ch1_send_writes", len(facts["writes"]) - n0); snap("ch2_send_writes", len(l.ser.out))
+    yield click(*USER["adj"]); yield click(*DLG["yes"]); yield []
+    snap("ch2_after_adj_writes", len(l.ser.out))
+    l._telemetry["last_rx_time"] = time.monotonic() - 3600; yield []; yield []; keep_rx(); shot("ch2u_04_lost")
+    snap("ch2_status_lost", l.get_telemetry()["rx_status"])
+    snap("log", logtext())
+
+def S_ch2_maint():
+    comm.ser = FakeSer(); keep_rx(); yield []
+    l = ch2_up(); keep_rx(); yield []; keep_rx(); yield []
+    shot("ch2m_01_main")
+    yield click(*MAINT["enter"]); yield click(*MAINT["enter"]); yield click(*MAINT["k7"]); yield []
+    n0 = len(facts["writes"]); l.ser.out.clear()
+    yield click(*MAINT["send2"]); yield []
+    snap("send2_ch1_writes", len(facts["writes"]) - n0); snap("send2_ch2_writes", len(l.ser.out)); snap("tx2", g["last_tx"][2])
+    yield click(*MAINT["reset2"]); yield click(*DLG["yes"]); yield []
+    snap("reset2_ch2_writes", len(l.ser.out)); snap("reset2_ch1_writes", len(facts["writes"]) - n0)
+    yield click(*MAINT["menu"]); yield []; shot("ch2m_02_menu")
+    yield click(268 + 125, 296); yield []; shot("ch2m_03_ch2_dropdown_open")
+    snap("dd2_expanded", g["port2_dropdown"].expanded); snap("dd2_options", list(g["port2_dropdown"].options))
+    yield click(268 + 125, 296 + 40); yield []                                    # first entry = (none)
+    snap("ch2_open_after_none", g["ch2_on"]()); shot("ch2m_04_after_none")
+    yield click(*MENU["back"]); yield []; keep_rx(); yield []; shot("ch2m_05_main_disconnected")
+    snap("send2_disabled", g["ch2_on"]() is False)
+    snap("log", logtext())
+
+def S_ch2_none():
+    comm.ser = FakeSer(); keep_rx(); yield []; keep_rx(); yield []
+    snap("ch2_on", g["ch2_on"]()); snap("link", g["link_count"]()); snap("allowed", g["CH2_ALLOWED"]); shot("ch2n_01")
+    n0 = len(facts["writes"])
+    yield click(*USER["send"]); yield []; snap("writes", len(facts["writes"]) - n0)
+
+SC = {"ch2_user": S_ch2_user, "ch2_maint": S_ch2_maint, "ch2_none": S_ch2_none, "user_main": S_user_main, "mode_switch": S_mode_switch, "maint_start": S_maint_start, "poweroff": S_poweroff,
       "poweroff_refused": S_poweroff_refused, "prev_unclean": S_prev_unclean, "manual_shots": S_manual_shots}
 gen = SC[SCEN]()
 def fake_get():

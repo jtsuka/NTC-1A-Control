@@ -1,7 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 # ntc_pygame_ui.py  (single file name from v3.9.3; versions are Git tags, see below)
-# NTC-1A メインコントローラ GUI(v4.0 から 2ch 画面。通信は段階1のため CH1 のみ)。
+# NTC-1A メインコントローラ GUI(v4.0 から 2ch 画面。v4.1 から CH2 の通信も動く)。
+#
+# v4.1.0 BETA (2026-12-06): 段階2。CH2 に 2 本目の USB-TTL(Pi の USB の口 1.1 = ttyUSB1)をつなぎ、CH2 の状態を出す。
+# - 通信は CH ごとに 1 つの部品(NTC_1A_channel_link.ChannelLink)。CH1 は従来の通信モジュールのまま(変更なし)。
+# - 起動時のポート: CH1 は --port、なければ USB の口 1.2(by-path)、なければ従来の自動検出。CH2 は --port2、なければ USB の口 1.1(by-path)。
+#   by-path は「Pi のどの USB の口か」で決まる名前。ttyUSB0/1 は起動のたびに入れ替わりうるので、起動時に by-path から解決する。
+#   CH2 を使わないときは --no-ch2。
+# - 状態帯: CH2 RX が OK / WAIT / LOST を出す(つながっていないときは 未接続 / 未使用)。LINK はつながっている数。
+# - 保守モードの MENU: CH1 PORT と CH2 PORT を別々に選べる(CH2 は切り離しもできる)。同じポートは両方に選べない。
+# - SEND / RESET は CH2 がつながっているときだけ押せる。利用者モードの SEND / RESET / SENS ADJ は、つながっている CH すべてへ送る。
+# - CH2 の送り方(HYPOTHESIS、2 台目の ESP32 で未確認): CH2 の値を、フレームの CH1 の欄に入れて、2 本目のポートへ送る。
+# - ログ: CH2 の行は detail が `ch=2 ` で始まる(CH1 の行は従来どおり)。STATUS も CH2 の分が出る。
 #
 # v4.0.2 BETA (2026-12-03): 利用者モードの画面下に「最後の操作」の 1 行を追加(E11)。SEND / RESET / SENS ADJ の名前と時刻、
 #   「送信しました」(緑)/「送信できませんでした。保守担当へ」(赤)。送信しましたは Pi が送り出したという意味で、TC106 の受領ではない。
@@ -179,6 +190,7 @@ from collections import deque
 import NTC_1A_utils
 import NTC_1A_serial_comm_v3_6_beta as comm
 import NTC_1A_rxlog_v3_6_beta as rxlog
+import NTC_1A_channel_link as chlink
 from NTC_1A_serial_comm_v3_6_beta import (
     start_serial_thread, stop_serial, get_telemetry,
     send_phase3_reset, send_phase3_tension, send_phase3_safe, send_phase3_sensadj,
@@ -187,7 +199,7 @@ from NTC_1A_serial_comm_v3_6_beta import (
     send_raw_hex,
 )
 
-GUI_REVISION = "v4.0.2-beta"
+GUI_REVISION = "v4.1.0-beta"
 GUI_BASE = "v3.9.3-beta"
 
 
@@ -228,6 +240,21 @@ def order_ports(devices, startup=None):
     return ordered
 
 
+BYPATH_DIR = "/dev/serial/by-path"
+# この Pi(Zero 2 W、ベンチ)の USB の口。2026-12-06 に ssh で確認: 1.2 = Prolific(従来の ttyUSB0 = CH1)、1.1 = FTDI(ttyUSB1 = CH2)。
+CH1_BYPATH = "platform-3f980000.usb-usb-0:1.2:1.0-port0"
+CH2_BYPATH = "platform-3f980000.usb-usb-0:1.1:1.0-port0"
+
+
+def resolve_bypath(name):
+    """/dev/serial/by-path/<name> が指す本当のデバイス(例 /dev/ttyUSB1)。無ければ None。"""
+    path = os.path.join(BYPATH_DIR, name)
+    try:
+        return os.path.realpath(path) if os.path.exists(path) else None
+    except OSError:
+        return None
+
+
 def detect_usb_tty():
     """First USB tty (ttyACM before ttyUSB, natural order), or None."""
     try:
@@ -266,18 +293,41 @@ parser.add_argument(
     help="Start in maintenance mode (default: user mode). The mode can also be switched "
          "from MENU while running."
 )
+parser.add_argument(
+    "--port2",
+    default=None,
+    help="Serial port of channel 2. Default: the Pi USB socket 1.1 (by-path), if a device is there."
+)
+parser.add_argument(
+    "--no-ch2",
+    action="store_true",
+    help="Do not use channel 2 at all (CH2 stays 'unused')."
+)
 args = parser.parse_args()
 
 TEST_MODE_ENABLED = args.test_mode
 MAINT_AT_START = args.maint
 if args.port:
     STARTUP_PORT, STARTUP_PORT_SRC = args.port, "--port"
+elif resolve_bypath(CH1_BYPATH):
+    STARTUP_PORT, STARTUP_PORT_SRC = resolve_bypath(CH1_BYPATH), "by-path 1.2"
 else:
     _usb = detect_usb_tty()
     if _usb:
         STARTUP_PORT, STARTUP_PORT_SRC = _usb, "auto USB"
     else:
         STARTUP_PORT, STARTUP_PORT_SRC = DEFAULT_UART_PORT, "fallback"
+
+# CH2: 使わない指定、同じポートの指定、デバイスが無い、のいずれかなら None(CH2 は「未使用」)
+CH2_ALLOWED = not args.no_ch2
+STARTUP_PORT2, STARTUP_PORT2_SRC = None, "none"
+if CH2_ALLOWED:
+    if args.port2:
+        STARTUP_PORT2, STARTUP_PORT2_SRC = args.port2, "--port2"
+    elif resolve_bypath(CH2_BYPATH):
+        STARTUP_PORT2, STARTUP_PORT2_SRC = resolve_bypath(CH2_BYPATH), "by-path 1.1"
+    if STARTUP_PORT2 and os.path.realpath(STARTUP_PORT2) == os.path.realpath(STARTUP_PORT):
+        STARTUP_PORT2, STARTUP_PORT2_SRC = None, "same as CH1"
 
 # ==========================================
 # 1. ログ・通信の初期設定
@@ -292,6 +342,18 @@ NTC_1A_utils.out = log_callback
 # Evidence logger. Registered BEFORE the port is opened so the first events
 # (port open, ESP32 Boot Magic) are captured. A logger failure never stops the GUI.
 logger = None
+ch2_link = chlink.ChannelLink(2)       # CH2 の通信(ポートは、下の start のところで開く)
+
+
+def attach_log_hooks():
+    if logger is not None:
+        comm.set_log_hook(logger.hook)
+        ch2_link.set_log_hook(logger.hook)
+
+
+def detach_log_hooks():
+    comm.set_log_hook(None)
+    ch2_link.set_log_hook(None)
 
 
 def start_logger():
@@ -302,12 +364,14 @@ def start_logger():
             log_dir=args.log_dir,
             meta={"gui": GUI_REVISION, "build": BUILD_ID, "base": GUI_BASE, "comm": comm.REVISION,
                   "port": STARTUP_PORT, "port_src": STARTUP_PORT_SRC,
+                  "port2": STARTUP_PORT2 or "none", "port2_src": STARTUP_PORT2_SRC, "channel_link": chlink.REVISION,
                   "mode": 'TEST' if TEST_MODE_ENABLED else 'NORMAL',
                   "ui_mode": 'MAINT' if MAINT_AT_START else 'USER'},
             get_status=lambda: get_telemetry()["rx_status"],
+            get_status2=lambda: ch2_link.get_telemetry()["rx_status"] if ch2_link.is_open() else None,
         )
         if logger.start():
-            comm.set_log_hook(logger.hook)
+            attach_log_hooks()
             NTC_1A_utils.out(f"[LOG] {logger.path}")
         else:
             NTC_1A_utils.out(f"[LOG] disabled: {logger.disabled_reason}")
@@ -346,7 +410,9 @@ if not args.no_log:
 
 
 start_serial_thread(STARTUP_PORT)
-NTC_1A_utils.out(f"[UI] mode={'TEST' if TEST_MODE_ENABLED else 'NORMAL'} ui={'MAINT' if MAINT_AT_START else 'USER'} port={STARTUP_PORT} ({STARTUP_PORT_SRC})")
+if STARTUP_PORT2:
+    ch2_link.start(STARTUP_PORT2)
+NTC_1A_utils.out(f"[UI] mode={'TEST' if TEST_MODE_ENABLED else 'NORMAL'} ui={'MAINT' if MAINT_AT_START else 'USER'} port={STARTUP_PORT} ({STARTUP_PORT_SRC}) port2={STARTUP_PORT2 or 'none'} ({STARTUP_PORT2_SRC})")
 
 # ==========================================
 # 2. Pygame 基本設定
@@ -495,23 +561,37 @@ class Button:
 
 
 class Dropdown:
-    def __init__(self, rect_ratio, font):
+    NONE_LABEL = '(none)'      # none_label を使う Dropdown(CH2)の「つながない」の選択肢
+
+    def __init__(self, rect_ratio, font, startup=None, with_none=False):
         self.rect = pygame.Rect(
             rect_ratio[0] * SCREEN_W, rect_ratio[1] * SCREEN_H,
             rect_ratio[2] * SCREEN_W, rect_ratio[3] * SCREEN_H
         )
         self.font = font
-        self.options = [STARTUP_PORT]
+        self.startup = startup if startup is not None else STARTUP_PORT
+        self.with_none = with_none
+        self.options = [self.startup] if self.startup else [self.NONE_LABEL]
         self.active_option = 0
         self.expanded = False
         self.refresh_ports()
 
     def refresh_ports(self):
-        current = self.options[self.active_option] if self.options else STARTUP_PORT
+        current = self.options[self.active_option] if self.options else self.startup
         ports = serial.tools.list_ports.comports()
-        self.options = order_ports([p.device for p in ports], STARTUP_PORT)
-        new_options = self.options
+        opts = order_ports([p.device for p in ports], self.startup)
+        if self.with_none:
+            opts = [self.NONE_LABEL] + [o for o in opts if o != DEFAULT_UART_PORT or o == self.startup]
+        self.options = opts
         self.active_option = self.options.index(current) if current in self.options else 0
+
+    def select(self, value):
+        """表示だけを value に合わせる(開いているポートに追従させる用)。"""
+        if value is None:
+            value = self.NONE_LABEL
+        if value not in self.options:
+            self.options = list(self.options) + [value]
+        self.active_option = self.options.index(value)
 
     def draw(self, surf):
         color = (50, 50, 60) if not self.expanded else (80, 80, 90)
@@ -586,7 +666,7 @@ def run_power(kind):
     had_logger = logger is not None
     if had_logger:
         log_note(note)
-        comm.set_log_hook(None)
+        detach_log_hooks()
         logger.stop()
         power_logger_closed = True
         try:
@@ -1418,7 +1498,6 @@ C_INPUT_BG = (16, 21, 26)
 C_SEL_BG = (15, 43, 39)
 
 MAINT_IDLE_RETURN_S = 0       # >0: 保守モード(画面操作で入った場合のみ)を、この秒数の無操作で利用者モードへ戻す。既定は無効
-CH2_ENABLED = False           # 段階1: 通信モジュールは1ポート=CH1のみ。段階2(ChannelLink)で True にできる
 MAX_DIGITS = {'tens': 3, 'preset': 8}   # TC106 へ送る範囲: 張力 0..255、長さ 0..16777215(通信モジュールが検査する)
 
 ui_mode = 'maint' if MAINT_AT_START else 'user'     # 'user' / 'maint'
@@ -1454,9 +1533,14 @@ def _clock_worker():
 threading.Thread(target=_clock_worker, name='clock-state', daemon=True).start()
 
 
+def ch2_on():
+    """CH2 の通信ポートが開いているか(開いていれば CH2 は動く)。"""
+    return ch2_link.is_open()
+
+
 def editable_fields():
     out = [(1, 'tens'), (1, 'preset')]
-    if CH2_ENABLED:
+    if ch2_on():
         out += [(2, 'tens'), (2, 'preset')]
     return out
 
@@ -1470,11 +1554,11 @@ def port_is_open():
 
 
 def link_count():
-    return 1 if port_is_open() else 0        # 段階1: CH1 のポートだけ
+    return (1 if port_is_open() else 0) + (1 if ch2_on() else 0)
 
 
 def connected_channels():
-    return [1] + ([2] if CH2_ENABLED else [])
+    return [1] + ([2] if ch2_on() else [])
 
 
 last_action = None                                   # 利用者モードの「最後の操作」行用: {'label', 'time', 'ok'}
@@ -1491,12 +1575,12 @@ def _record_tx(chn, text, ok):
 
 
 def do_send(chn):
-    """SEND. 段階1では CH1 のみ。CH2 の送信は段階2(ChannelLink)で実装する。"""
+    """SEND. CH1 は従来の通信モジュール、CH2 は ChannelLink(値は CH1 の欄に入れて 2 本目のポートへ送る。HYPOTHESIS)。"""
     if chn not in connected_channels():
         return False
     v = ch_vals[chn]
     tens = int(v['tens'] or 0)
-    ok = send_phase3_tension(tens, 0)
+    ok = send_phase3_tension(tens, 0) if chn == 1 else ch2_link.send_tension(tens)
     _record_tx(chn, f"SEND TENSION={tens}", ok)
     return ok
 
@@ -1506,13 +1590,15 @@ def do_reset(chn):
         return False
     v = ch_vals[chn]
     preset, tens = int(v['preset'] or 0), int(v['tens'] or 0)
-    ok = send_phase3_reset(preset, tens, 0, 0)
+    ok = send_phase3_reset(preset, tens, 0, 0) if chn == 1 else ch2_link.send_reset(preset, tens)
     _record_tx(chn, f"RESET PRESET={preset} TENSION={tens}", ok)
     return ok
 
 
 def do_sensadj():
     ok = send_phase3_sensadj()
+    if ch2_on():
+        ok = bool(ch2_link.send_sensadj()) and bool(ok)
     last_tx['adj'] = {'text': 'SENS ADJ', 'time': time.strftime('%H:%M:%S'), 'ok': bool(ok)}
     _note_action('SENS ADJ', ok)
     return ok
@@ -1529,7 +1615,7 @@ def ask_reset(chn=None):
     other = [c for c in (1, 2) if c not in chs]
     lines = [tr(f'{names} の PRESET と SET TENSION を送り、RESET します。',
                 f'Send PRESET and SET TENSION of {names} and RESET.')]
-    if other and not CH2_ENABLED:
+    if other and not ch2_on():
         lines.append(tr('CH2 は未使用のため送りません。', 'CH2 is not in use and is not sent.'))
     open_confirm(tr('RESET を送信しますか?', 'Send RESET?'), lines,
                  tr('RESET を送る', 'Send RESET'), lambda: [do_reset(c) for c in chs])
@@ -1537,7 +1623,8 @@ def ask_reset(chn=None):
 
 def ask_sensadj():
     open_confirm(tr('SENS ADJ を送信しますか?', 'Send SENS ADJ?'),
-                 [tr('SENS ADJ コマンドを TC106 へ送ります。', 'Sends the SENS ADJ command to the TC106.')],
+                 [tr('SENS ADJ コマンドを TC106 へ送ります。' + ('(CH1・CH2)' if ch2_on() else '(CH1 のみ)'),
+                     'Sends the SENS ADJ command to the TC106.' + (' (CH1, CH2)' if ch2_on() else ' (CH1 only)'))],
                  tr('SENS ADJ を送る', 'Send SENS ADJ'), do_sensadj)
 
 
@@ -1734,14 +1821,17 @@ def rx_chip_style(status):
     return ('ring', C_WARN), C_WARN
 
 
-def draw_status_band(surf, tel):
+def draw_status_band(surf, tel, tel2):
     text_at(surf, 'NTC-1A', 8, 28, 20, C_TEXT, 'l', True)
     x = 96
     dot, col = rx_chip_style(tel['rx_status'])
     x = chip(surf, x, [('CH1 RX ', C_TEXT, False), (tel['rx_status'], col, True)], dot=dot)
-    if CH2_ENABLED:
-        dot, col = rx_chip_style('WAIT')
-        x = chip(surf, x, [('CH2 RX ', C_TEXT, False), ('WAIT', col, True)], dot=dot)
+    if ch2_on():
+        dot, col = rx_chip_style(tel2['rx_status'])
+        x = chip(surf, x, [('CH2 RX ', C_TEXT, False), (tel2['rx_status'], col, True)], dot=dot)
+    elif CH2_ALLOWED:
+        x = chip(surf, x, [('CH2 RX ', C_WARN, False), (tr('未接続', 'NO LINK'), C_WARN, True)],
+                 dot=('ring', C_WARN), fill=C_WARN_BG, border=C_WARN_BD)
     else:
         x = chip(surf, x, [('CH2 RX ', C_TEXT, False), (tr('未使用', 'UNUSED'), C_DIM, True)], dot=('ring', C_DIM))
     x = chip(surf, x, [('LINK ', C_TEXT, False), (f'{link_count()}/2', C_TEXT, True)])
@@ -1781,12 +1871,13 @@ def draw_panel(surf, c, tel):
     else:
         dashed_rect(surf, rect, C_BORDER2, 1, 7, 5)
     text_at(surf, f'CH{c}', x + 8, geo['panel_y'] + 18, 18, C_TEXT if enabled else (203, 214, 222), 'l', True)
-    if c == 1:
-        text_at(surf, 'TC106 列A' if USE_JP else 'TC106 A', x + 380, geo['panel_y'] + 18, 12, C_DIM, 'r')
-    elif not enabled:
+    if enabled:
+        text_at(surf, ('TC106 列' if USE_JP else 'TC106 ') + ('A' if c == 1 else 'B'), x + 380, geo['panel_y'] + 18, 12, C_DIM, 'r')
+    elif c == 2:
         tag = R(x + 276, geo['panel_y'] + 3, 104, 20)
-        pygame.draw.rect(surf, C_WARN_BD, tag, 1, 4)
-        text_at(surf, tr('未接続(デモ)', 'NO LINK(demo)'), x + 328, geo['panel_y'] + 13, 12, C_WARN, 'c')
+        pygame.draw.rect(surf, C_WARN_BD if CH2_ALLOWED else C_BORDER2, tag, 1, 4)
+        text_at(surf, tr('未接続', 'NO LINK') if CH2_ALLOWED else tr('未使用', 'UNUSED'), x + 328, geo['panel_y'] + 13, 12,
+                C_WARN if CH2_ALLOWED else C_DIM, 'c')
     rows = [('SET TENSION', 'tens', UNIT_TENS, False), ('PRESET', 'preset', UNIT_LEN, False), ('COUNT', 'count', UNIT_LEN, True)]
     if ui_mode == 'maint':
         rows.append(('TENS ADC', 'adc', UNIT_ADC, True))
@@ -1859,11 +1950,11 @@ def draw_user_result(surf):
         text_at(surf, tr('送信できませんでした。保守担当へ', 'NOT SENT - call maintenance'), x, 450, 13, C_ERR, 'l', True)
 
 
-def draw_main(surf, tel):
+def draw_main(surf, tel, tel2):
     field_rects.clear()
-    draw_status_band(surf, tel)
+    draw_status_band(surf, tel, tel2)
     draw_panel(surf, 1, tel)
-    draw_panel(surf, 2, tel)
+    draw_panel(surf, 2, tel2)
     for b in main_buttons:
         b.draw(surf)
     if ui_mode == 'maint':
@@ -1879,6 +1970,8 @@ def draw_main(surf, tel):
 # ---- MENU / TEST 画面 ----
 WIFI_PANEL_RECT = R(530, 64, 262, 214)
 port_dropdown = Dropdown((270 / DW, 64 / DH, 250 / DW, 40 / DH), small_font)
+port2_dropdown = Dropdown((270 / DW, 276 / DH, 250 / DW, 40 / DH), small_font, startup=STARTUP_PORT2, with_none=True)
+port2_dropdown.select(STARTUP_PORT2 if ch2_link.is_open() else None)
 menu_buttons = []
 
 
@@ -1939,7 +2032,8 @@ def draw_menu(surf):
     for b in menu_buttons:
         b.draw(surf)
     if ui_mode == 'maint':
-        text_at(surf, 'PORT', 270, 56, 11, C_DIM2)
+        text_at(surf, 'CH1 PORT', 270, 56, 11, C_DIM2)
+        text_at(surf, 'CH2 PORT', 270, 268, 11, C_DIM2)
     if wifi_monitor_on:
         draw_wifi_panel(surf)
     else:
@@ -1950,6 +2044,7 @@ def draw_menu(surf):
         text_at(surf, line[:100], 8, 336 + i * 22, 12, C_DIM2)
     port_dropdown_visible = ui_mode == 'maint'
     if port_dropdown_visible:
+        port2_dropdown.draw(surf)
         port_dropdown.draw(surf)
 
 
@@ -2034,6 +2129,41 @@ def handle_keydown(ev):
                 raw_hex_text += chx
 
 
+def _same_dev(a, b):
+    return bool(a and b and os.path.realpath(a) == os.path.realpath(b))
+
+
+def change_port1(new_port):
+    """CH1 のポートを切り替える。CH2 が使っているポートは選べない(表示を元に戻す)。"""
+    if ch2_on() and _same_dev(new_port, ch2_link.port):
+        NTC_1A_utils.out(f"[UI] CH1 port {new_port} is used by CH2: not changed")
+        port_dropdown.select(getattr(comm, 'ser', None) and comm.ser.port or STARTUP_PORT)
+        return
+    NTC_1A_utils.out(f"[UI] CH1 port change: {new_port}")
+    log_note(f"CH1_PORT {new_port}")
+    stop_serial()
+    start_serial_thread(new_port)
+
+
+def change_port2(new_port):
+    """CH2 のポートを切り替える。(none) なら切り離す。CH1 が使っているポートは選べない。"""
+    if new_port == Dropdown.NONE_LABEL:
+        NTC_1A_utils.out("[UI] CH2 port: disconnected")
+        log_note("CH2_PORT none")
+        ch2_link.stop()
+        return
+    cur1 = getattr(getattr(comm, 'ser', None), 'port', None) or STARTUP_PORT
+    if port_is_open() and _same_dev(new_port, cur1):
+        NTC_1A_utils.out(f"[UI] CH2 port {new_port} is used by CH1: not changed")
+        port2_dropdown.select(ch2_link.port if ch2_on() else None)
+        return
+    NTC_1A_utils.out(f"[UI] CH2 port change: {new_port}")
+    log_note(f"CH2_PORT {new_port}")
+    ch2_link.start(new_port)
+    if not ch2_on():
+        port2_dropdown.select(None)
+
+
 def handle_click(pos, is_down):
     global sel_field, raw_input_active
     if confirm_dlg is not None:
@@ -2050,12 +2180,19 @@ def handle_click(pos, is_down):
             b.handle(pos, is_down)
     elif ui_screen == 'menu':
         if ui_mode == 'maint' and is_down:
-            new_port = port_dropdown.handle(pos)
-            if new_port:
-                NTC_1A_utils.out(f"[UI] Port change: {new_port}")
-                stop_serial()
-                start_serial_thread(new_port)
-        if not (ui_mode == 'maint' and port_dropdown.expanded):
+            if port2_dropdown.expanded:
+                new_port2 = port2_dropdown.handle(pos)
+                if new_port2:
+                    change_port2(new_port2)
+            else:
+                new_port = port_dropdown.handle(pos)
+                if new_port:
+                    change_port1(new_port)
+                elif not port_dropdown.expanded:
+                    new_port2 = port2_dropdown.handle(pos)
+                    if new_port2:
+                        change_port2(new_port2)
+        if not (ui_mode == 'maint' and (port_dropdown.expanded or port2_dropdown.expanded)):
             for b in menu_buttons:
                 b.handle(pos, is_down)
     elif ui_screen == 'test':
@@ -2070,6 +2207,7 @@ try:
     while True:
         now = time.monotonic()
         telemetry = get_telemetry()
+        telemetry2 = ch2_link.get_telemetry()
 
         for ev in pygame.event.get():
             if ev.type == pygame.QUIT:
@@ -2120,7 +2258,7 @@ try:
             draw_wsetup(screen)
         else:
             if ui_screen == 'main':
-                draw_main(screen, telemetry)
+                draw_main(screen, telemetry, telemetry2)
             elif ui_screen == 'menu':
                 draw_menu(screen)
             else:
@@ -2139,7 +2277,8 @@ finally:
     wifi_stop_event.set()
     wsetup_token += 1
     stop_serial()
-    comm.set_log_hook(None)
+    ch2_link.stop()
+    detach_log_hooks()
     if logger is not None:
         logger.stop()
     try:

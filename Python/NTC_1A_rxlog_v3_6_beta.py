@@ -36,6 +36,9 @@
 #   PORT       port open/close
 #   SUMMARY    cumulative counters every SUMMARY_INTERVAL_SEC
 #   STOP       logger stopped
+#
+# CH2 (v3.6.2): events that come from the second channel link carry info ch=2; their detail starts with
+#   "ch=2 ". CH1 rows are unchanged (no prefix), so existing analysis scripts keep working.
 
 import csv
 import datetime
@@ -48,7 +51,7 @@ import threading
 import time
 from pathlib import Path
 
-REVISION = "v3.6.1-beta"      # v3.6.1: CLOCK_STEP note, time_sync in START (2026-12-02)
+REVISION = "v3.6.2-beta"      # v3.6.2: CH2 events (detail starts with "ch=2 "), STATUS of CH2 (2026-12-06); v3.6.1: CLOCK_STEP note, time_sync in START (2026-12-02)
 
 DEFAULT_LOG_DIR = Path.home() / "ntc_logs"
 FILE_PREFIX = "rxlog_"
@@ -99,12 +102,13 @@ def _hex(data):
 
 
 class RxLogger:
-    def __init__(self, log_dir=None, meta=None, get_status=None,
+    def __init__(self, log_dir=None, meta=None, get_status=None, get_status2=None,
                  max_file_bytes=MAX_FILE_BYTES, max_total_bytes=MAX_TOTAL_BYTES,
                  min_free_bytes=MIN_FREE_BYTES, queue_max=QUEUE_MAX):
         self.log_dir = Path(log_dir) if log_dir else DEFAULT_LOG_DIR
         self.meta = dict(meta or {})
         self.get_status = get_status
+        self.get_status2 = get_status2          # optional: RX status of CH2 (v3.6.2)
         self.max_file_bytes = max_file_bytes
         self.max_total_bytes = max_total_bytes
         self.min_free_bytes = min_free_bytes
@@ -140,6 +144,10 @@ class RxLogger:
         self.tx_count = 0
         self.status_changes = 0
         self._last_frame_mono = None
+        self._last_frame_mono2 = None
+        self.frames2 = 0
+        self.drops2 = 0
+        self._last_status2 = None
         self._interval_min_dt = None
         self._interval_max_dt = None
         self._last_status = None
@@ -175,10 +183,12 @@ class RxLogger:
         self._close_file()
 
     def hook(self, kind, data, info):
-        """Callback for NTC_1A_serial_comm_v3_6_beta.set_log_hook()."""
+        """Callback for NTC_1A_serial_comm_v3_6_beta.set_log_hook() and ChannelLink.set_log_hook()."""
         event = _KIND_TO_EVENT.get(kind)
         if event is None:
             return
+        ch = info.get("ch", 1)
+        pre = "" if ch == 1 else f"ch={ch} "
         now = time.monotonic()
         detail = ""
         wind = tens = ""
@@ -188,19 +198,28 @@ class RxLogger:
             self.raw_bytes += len(data)
             detail = f"len={len(data)}"
         elif kind == "rx_frame":
-            self.frames += 1
             wind = info.get("wind_length", "")
             tens = info.get("actual_tension", "")
-            if self._last_frame_mono is not None:
-                dt_ms = (now - self._last_frame_mono) * 1000.0
-                detail = f"dt={dt_ms:.0f}ms"
-                if self._interval_min_dt is None or dt_ms < self._interval_min_dt:
-                    self._interval_min_dt = dt_ms
-                if self._interval_max_dt is None or dt_ms > self._interval_max_dt:
-                    self._interval_max_dt = dt_ms
-            self._last_frame_mono = now
+            if ch == 1:
+                self.frames += 1
+                if self._last_frame_mono is not None:
+                    dt_ms = (now - self._last_frame_mono) * 1000.0
+                    detail = f"dt={dt_ms:.0f}ms"
+                    if self._interval_min_dt is None or dt_ms < self._interval_min_dt:
+                        self._interval_min_dt = dt_ms
+                    if self._interval_max_dt is None or dt_ms > self._interval_max_dt:
+                        self._interval_max_dt = dt_ms
+                self._last_frame_mono = now
+            else:
+                self.frames2 += 1
+                if self._last_frame_mono2 is not None:
+                    detail = f"dt={(now - self._last_frame_mono2) * 1000.0:.0f}ms"
+                self._last_frame_mono2 = now
         elif kind == "rx_drop":
-            self.drops += 1
+            if ch == 1:
+                self.drops += 1
+            else:
+                self.drops2 += 1
             detail = "resync"
         elif kind in ("tx", "tx_err"):
             self.tx_count += 1
@@ -213,7 +232,7 @@ class RxLogger:
             detail = f"open {info.get('port', '')}"
         elif kind == "port_close":
             detail = "close"
-        self._enqueue(event, hex_=_hex(data), wind=wind, tens=tens, detail=detail, mono=now)
+        self._enqueue(event, hex_=_hex(data), wind=wind, tens=tens, detail=pre + detail, mono=now)
 
     def note(self, text):
         self._notes += 1
@@ -246,6 +265,8 @@ class RxLogger:
                 f"tx={self.tx_count} status_changes={self.status_changes} "
                 f"notes={self._notes} overflow={self.overflow_dropped} "
                 f"lines={self.lines_written}")
+        if self.frames2 or self.drops2:
+            text += f" ch2_frames={self.frames2} ch2_drops={self.drops2}"
         if self.clock_steps:
             text += f" clock_steps={self.clock_steps}"
         return text
@@ -273,6 +294,17 @@ class RxLogger:
                 if prev is not None:
                     self.status_changes += 1
                 self._enqueue("STATUS", status=status, detail=f"prev={prev}")
+            if self.get_status2 is not None:
+                try:
+                    status2 = self.get_status2()
+                except Exception:
+                    status2 = None
+                if status2 is not None and status2 != self._last_status2:
+                    prev2 = self._last_status2
+                    self._last_status2 = status2
+                    if prev2 is not None:
+                        self.status_changes += 1
+                    self._enqueue("STATUS", status=status2, detail=f"ch=2 prev={prev2}")
             now = time.monotonic()
             self._check_clock(now)
             if now >= next_summary:
