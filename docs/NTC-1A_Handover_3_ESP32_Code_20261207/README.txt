@@ -20,7 +20,7 @@ test_NanoEvery_emulator/  (製品ではない。TC106 の模擬)
   V2_8_Original250201 …… 原典(2025-02-01 版 TC106 C)に合わせた連続送信
   V2_8_Step4D_NonZeroE2E_20260901 …… 非ゼロ値の E2E 試験用
 
-design_rationale/ESP32_S3_DESIGN_RATIONALE_v0.2.1.md  ← まずこれを読む
+design_rationale/ESP32_S3_DESIGN_RATIONALE_v0.2.2.md  ← まずこれを読む
   設計の理由、BitBang の解説(波形図)、原典との対応、試験の実績、教訓、未解決事項。
   AI に読ませるときは、この文書 → 原典(TC-FW の ASM と C)→ スケッチ の順に渡す。
 

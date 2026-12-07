@@ -8,7 +8,7 @@ PDF(最初に読む)
   NTC-1A_Test_Evidence_Report_20261207.pdf  試験結果(38件OK ほか)
 test_logs/   試験の出力そのまま(2026-12-07 実行)
 reference/    開発の判断・未解決事項・基準資料(Markdown)
-reference/design_rationale/  ESP32 設計根拠仕様書 v0.2.1(ESP32 ZIP にも同じものがある)
+reference/design_rationale/  ESP32 設計根拠仕様書 v0.2.2(ESP32 ZIP にも同じものがある)
 schematics/      原回路図、中継基板、ESP32基板、TC102取扱説明書(原典の写し)
 
 重要: BETA。2系統の実機統合は未検証。ESP32ファームは「未凍結」。
