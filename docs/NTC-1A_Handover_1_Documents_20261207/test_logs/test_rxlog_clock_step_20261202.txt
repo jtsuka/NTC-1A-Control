@@ -1,0 +1,13 @@
+test_backward_jump_and_two_jumps (Python.tests.test_rxlog_clock_step_20261202.ClockStepTest.test_backward_jump_and_two_jumps) ... ok
+test_forward_jump_is_noted (Python.tests.test_rxlog_clock_step_20261202.ClockStepTest.test_forward_jump_is_noted) ... ok
+test_mono_s_stays_monotonic_across_a_jump (Python.tests.test_rxlog_clock_step_20261202.ClockStepTest.test_mono_s_stays_monotonic_across_a_jump) ... ok
+test_no_jump_no_note (Python.tests.test_rxlog_clock_step_20261202.ClockStepTest.test_no_jump_no_note) ... ok
+test_start_row_has_time_sync (Python.tests.test_rxlog_clock_step_20261202.ClockStepTest.test_start_row_has_time_sync) ... ok
+test_sub_threshold_jump_is_ignored (Python.tests.test_rxlog_clock_step_20261202.ClockStepTest.test_sub_threshold_jump_is_ignored) ... ok
+test_parses_yes_and_no (Python.tests.test_rxlog_clock_step_20261202.TimeSyncStateTest.test_parses_yes_and_no) ... ok
+test_returns_n_a_when_timedatectl_is_missing (Python.tests.test_rxlog_clock_step_20261202.TimeSyncStateTest.test_returns_n_a_when_timedatectl_is_missing) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 2.877s
+
+OK

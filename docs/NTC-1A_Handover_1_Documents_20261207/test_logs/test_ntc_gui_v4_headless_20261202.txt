@@ -1,0 +1,18 @@
+pygame 2.6.1 (SDL 2.28.4, Python 3.13.18)
+Hello from the pygame community. https://www.pygame.org/contribute.html
+test_cursor_can_be_shown_for_pc_check (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_cursor_can_be_shown_for_pc_check) ... ok
+test_cursor_hidden_and_audio_dummy (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_cursor_hidden_and_audio_dummy) ... ok
+test_english_fallback_runs (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_english_fallback_runs) ... ok
+test_maint_start_option (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_maint_start_option) ... ok
+test_manual_shots_scenario_saves_all_screens (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_manual_shots_scenario_saves_all_screens) ... ok
+test_mode_switch (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_mode_switch) ... ok
+test_poweroff_refused_reopens_log (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_poweroff_refused_reopens_log) ... ok
+test_previous_log_without_stop_is_noted (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_previous_log_without_stop_is_noted) ... ok
+test_shutdown_closes_log_first (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_shutdown_closes_log_first) ... ok
+test_user_mode_send_reset_adj (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_user_mode_send_reset_adj) ... ok
+test_user_mode_shows_last_action (Python.tests.test_ntc_gui_v4_headless_20261202.GuiV4.test_user_mode_shows_last_action) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 14.382s
+
+OK

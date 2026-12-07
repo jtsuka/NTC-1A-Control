@@ -1,0 +1,25 @@
+pygame 2.6.1 (SDL 2.28.4, Python 3.13.18)
+Hello from the pygame community. https://www.pygame.org/contribute.html
+test_bad_port_does_not_raise (Python.tests.test_ntc_ch2_link_20261206.ChannelLinkUnit.test_bad_port_does_not_raise) ... [CH2] [ERROR] Port open failed: [Errno 2] could not open port /dev/does-not-exist-ntc: [Errno 2] No such file or directory: '/dev/does-not-exist-ntc'
+ok
+test_frame_decoded_and_tagged (Python.tests.test_ntc_ch2_link_20261206.ChannelLinkUnit.test_frame_decoded_and_tagged) ... [CH2] [RX TELEMETRY] 17 05 01 07 03 7F
+ok
+test_lost_after_timeout (Python.tests.test_ntc_ch2_link_20261206.ChannelLinkUnit.test_lost_after_timeout) ... [CH2] [RX TELEMETRY] 17 05 01 07 03 7F
+ok
+test_range_check (Python.tests.test_ntc_ch2_link_20261206.ChannelLinkUnit.test_range_check) ... [TX ERROR] TENSION: out of range 0..255 (256)
+[TX ERROR] LENGTH: out of range 0..16777215 (16777216)
+[CH2] [TX] 02 FF 00 00 00 01
+ok
+test_split_frame_and_noise (Python.tests.test_ntc_ch2_link_20261206.ChannelLinkUnit.test_split_frame_and_noise) ... [CH2] [RX TELEMETRY] 17 05 01 07 03 7F
+ok
+test_tx_without_port_fails (Python.tests.test_ntc_ch2_link_20261206.ChannelLinkUnit.test_tx_without_port_fails) ... [CH2] [TX ERROR] Serial port is not open
+[CH2] [TX ERROR] Serial port is not open
+ok
+test_maint_mode_ch2_and_port_none (Python.tests.test_ntc_ch2_link_20261206.GuiCh2.test_maint_mode_ch2_and_port_none) ... ok
+test_no_ch2_device (Python.tests.test_ntc_ch2_link_20261206.GuiCh2.test_no_ch2_device) ... ok
+test_user_mode_ch2 (Python.tests.test_ntc_ch2_link_20261206.GuiCh2.test_user_mode_ch2) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 2.451s
+
+OK

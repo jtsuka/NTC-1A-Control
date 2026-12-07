@@ -1,0 +1,9 @@
+test_beta_import_only (Python.tests.test_ntc_gui_v2_5_beta_20261024.BetaGuiTests.test_beta_import_only) ... ok
+test_extremely_narrow_box_uses_scaling (Python.tests.test_ntc_gui_v2_5_beta_20261024.BetaGuiTests.test_extremely_narrow_box_uses_scaling) ... ok
+test_four_digit_tension_fits_box (Python.tests.test_ntc_gui_v2_5_beta_20261024.BetaGuiTests.test_four_digit_tension_fits_box) ... ok
+test_monitor_only_changes (Python.tests.test_ntc_gui_v2_5_beta_20261024.BetaGuiTests.test_monitor_only_changes) ... ok
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.014s
+
+OK

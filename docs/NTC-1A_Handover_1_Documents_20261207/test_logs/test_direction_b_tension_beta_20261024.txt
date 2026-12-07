@@ -1,0 +1,11 @@
+test_all_1024_tension_values (Python.tests.test_direction_b_tension_beta_20261024.DirectionBBetaTest.test_all_1024_tension_values) ... ok
+test_boot_magic_rejected_by_field_validator (Python.tests.test_direction_b_tension_beta_20261024.DirectionBBetaTest.test_boot_magic_rejected_by_field_validator) ... ok
+test_invalid_tension_encoding (Python.tests.test_direction_b_tension_beta_20261024.DirectionBBetaTest.test_invalid_tension_encoding) ... ok
+test_length_groups_0_to_99 (Python.tests.test_direction_b_tension_beta_20261024.DirectionBBetaTest.test_length_groups_0_to_99) ... ok
+test_pi_decodes_full_tension_range (Python.tests.test_direction_b_tension_beta_20261024.DirectionBBetaTest.test_pi_decodes_full_tension_range) ... ok
+test_real_tc106_1023_example (Python.tests.test_direction_b_tension_beta_20261024.DirectionBBetaTest.test_real_tc106_1023_example) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.052s
+
+OK
