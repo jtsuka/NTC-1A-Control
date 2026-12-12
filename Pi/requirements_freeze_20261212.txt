@@ -1,0 +1,8 @@
+# pip freeze of /home/ntc/kivy-venv (Pi Zero 2 W, Python 3.11.2, Raspbian 12 bookworm 32bit)
+# 取得: 2026-12-12 (CONFIRMED)。pip / setuptools / wheel は freeze に出ない(venv 作成時に入る)。
+# 使い方: python3 -m venv ~/kivy-venv && ~/kivy-venv/bin/pip install -r requirements_freeze_20261212.txt
+colorzero==2.0
+Cython==3.1.2
+gpiozero==2.0.1.post3
+pygame==2.6.1
+pyserial==3.5
